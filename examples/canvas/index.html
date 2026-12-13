@@ -31,13 +31,14 @@
   <script src="hintdot.min.js"></script>
   <script>
     /*
-     * The key and the service come from the address for this example (?key=hd_...&endpoint=...). A real game
-     * writes its key here.
+     * The key and the service come from the address for this example (?key=hd_...&endpoint=...&debug=false).
+     * A real game writes its key here.
      */
     const params = new URLSearchParams(location.search)
     HintDot.init({
       apiKey: params.get("key") || "hd_your_key",
       endpoint: params.get("endpoint") || undefined,
+      debug: params.get("debug") === "false" ? false : undefined,
       appVersion: "1.0.0",
       verboseLog: params.has("verbose"),
     })

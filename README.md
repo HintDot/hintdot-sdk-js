@@ -81,7 +81,32 @@ consent question given in one tab holds in the others at once.
 - `examples/canvas/`: a small game on a plain canvas, the one the end-to-end tests play.
 - `examples/playground/`: every call of the SDK on one page, with its status and log.
 
-Open an example after `npm run build` with `?key=<key>&endpoint=<url>` in the address.
+## Try the examples
+
+The examples read the app key and the service from the page's address: `?key=<key>&endpoint=<url>`. Without
+`key` they send with the placeholder `hd_your_key`, which the server refuses (HTTP 401). Without `endpoint`
+they send to `https://api.hintdot.com`. A real game writes its key in `HintDot.init` instead: a game in an
+iframe, as on itch.io, never sees the page's address.
+
+To see what the SDK sends without a HintDot account, run the stub server of the end-to-end tests. It serves
+the repository and keeps every event it receives:
+
+```
+npm run build
+node test/e2e/server.mjs
+```
+
+Open http://127.0.0.1:4100/examples/canvas/index.html?key=hd_test&endpoint=http://127.0.0.1:4100&verbose,
+press **Yes** (the default full mode sends nothing before the player's answer) and play. The events received
+are at http://127.0.0.1:4100/__events, and `verbose` logs each event and send to the browser's console.
+
+To see the events in HintDot's reports, create a Game app on hintdot.com, copy its key from the app's
+Setup page, and open the example with `?key=<that key>&debug=false` and no `endpoint`. Without
+`debug=false`, events from `localhost`, `127.0.0.1` and a `file:` page are marked as development ones, which
+the reports hide by default.
+
+Open an example from a server, not as a file: some browsers and previews do not load `hintdot.min.js` next
+to a page opened from disk.
 
 ## Verify
 
