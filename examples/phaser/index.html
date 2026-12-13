@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HintDot Phaser example</title>
+  <style>
+    body { margin: 0; background: #111; color: #eee; font: 15px system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; }
+    #game { margin-top: 12px; }
+    .bar { display: flex; gap: 8px; margin: 10px; align-items: center; }
+    button { font: inherit; padding: 6px 12px; }
+    .setup { color: #9aa3b5; font-size: 13px; max-width: 480px; text-align: center; }
+    .setup p { margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <button id="boom">Throw an error</button>
+  </div>
+  <div id="game"></div>
+  <p>Arrow keys or WASD: reach the green square before the time runs out. Red walls and purple enemies kill. R restarts the level.</p>
+  <!-- Where this example's events go: its key and service come from the address. -->
+  <div id="setup" class="setup"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

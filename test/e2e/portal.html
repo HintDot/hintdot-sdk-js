@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>A game portal</title>
+</head>
+<body>
+  <!-- As on itch.io: the game runs in an iframe of another origin. The test sets the frame's address. -->
+  <iframe id="game" width="640" height="480" allow="autoplay; fullscreen"></iframe>
+  <script>
+    document.getElementById("game").src = new URLSearchParams(location.search).get("game")
+  </script>
+</body>
+</html>

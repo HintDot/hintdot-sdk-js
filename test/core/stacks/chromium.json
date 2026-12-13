@@ -1,0 +1,71 @@
+{
+  "browser": "chromium",
+  "version": "160.0.8195.19",
+  "page": "https://game.example.test/play/index.html",
+  "cases": {
+    "game.js": {
+      "method": {
+        "type": "TypeError",
+        "message": "Cannot read properties of null (reading 'gravity')",
+        "stack": "TypeError: Cannot read properties of null (reading 'gravity')\n    at Player.jump (https://game.example.test/play/game.js:11:23)\n    at method (https://game.example.test/play/game.js:16:27)\n    at caught (https://game.example.test/play/game.js:75:12)\n    at method (https://game.example.test/play/game.js:82:17)\n    at https://game.example.test/play/index.html:5:25\n    at https://game.example.test/play/index.html:9:3"
+      },
+      "handler": {
+        "type": "ReferenceError",
+        "message": "undefinedFunction is not defined",
+        "stack": "ReferenceError: undefinedFunction is not defined\n    at HTMLButtonElement.<anonymous> (https://game.example.test/play/game.js:24:7)\n    at handler (https://game.example.test/play/game.js:29:10)\n    at https://game.example.test/play/index.html:5:25"
+      },
+      "callback": {
+        "type": "RangeError",
+        "message": "level 7 is out of range",
+        "stack": "RangeError: level 7 is out of range\n    at https://game.example.test/play/game.js:36:13\n    at Array.forEach (<anonymous>)\n    at callback (https://game.example.test/play/game.js:35:10)\n    at https://game.example.test/play/index.html:5:25"
+      },
+      "async": {
+        "type": "Error",
+        "message": "level file is missing",
+        "stack": "Error: level file is missing\n    at loadLevel (https://game.example.test/play/game.js:45:9)\n    at async https://game.example.test/play/index.html:5:19"
+      },
+      "constructor": {
+        "type": "TypeError",
+        "message": "enemy has no sprite",
+        "stack": "TypeError: enemy has no sprite\n    at new Enemy (https://game.example.test/play/game.js:55:13)\n    at constructorCase (https://game.example.test/play/game.js:59:5)\n    at https://game.example.test/play/index.html:5:25"
+      },
+      "eval": {
+        "type": "TypeError",
+        "message": "Cannot read properties of null (reading 'x')",
+        "stack": "TypeError: Cannot read properties of null (reading 'x')\n    at spawn (eval at evalCase (https://game.example.test/play/game.js:67:14), <anonymous>:1:26)\n    at eval (eval at evalCase (https://game.example.test/play/game.js:67:14), <anonymous>:1:30)\n    at eval (<anonymous>)\n    at evalCase (https://game.example.test/play/game.js:67:14)\n    at https://game.example.test/play/index.html:5:25"
+      }
+    },
+    "game.min.js": {
+      "method": {
+        "type": "TypeError",
+        "message": "Cannot read properties of null (reading 'gravity')",
+        "stack": "TypeError: Cannot read properties of null (reading 'gravity')\n    at e.jump (https://game.example.test/play/game.min.js:1:68)\n    at c (https://game.example.test/play/game.min.js:1:111)\n    at h (https://game.example.test/play/game.min.js:1:716)\n    at method (https://game.example.test/play/game.min.js:1:769)\n    at https://game.example.test/play/index.html:5:25\n    at https://game.example.test/play/index.html:9:3"
+      },
+      "handler": {
+        "type": "ReferenceError",
+        "message": "undefinedFunction is not defined",
+        "stack": "ReferenceError: undefinedFunction is not defined\n    at HTMLButtonElement.<anonymous> (https://game.example.test/play/game.min.js:1:232)\n    at o (https://game.example.test/play/game.min.js:1:270)\n    at https://game.example.test/play/index.html:5:25"
+      },
+      "callback": {
+        "type": "RangeError",
+        "message": "level 7 is out of range",
+        "stack": "RangeError: level 7 is out of range\n    at https://game.example.test/play/game.min.js:1:320\n    at Array.forEach (<anonymous>)\n    at a (https://game.example.test/play/game.min.js:1:301)\n    at https://game.example.test/play/index.html:5:25"
+      },
+      "async": {
+        "type": "Error",
+        "message": "level file is missing",
+        "stack": "Error: level file is missing\n    at u (https://game.example.test/play/game.min.js:1:432)\n    at async https://game.example.test/play/index.html:5:19"
+      },
+      "constructor": {
+        "type": "TypeError",
+        "message": "enemy has no sprite",
+        "stack": "TypeError: enemy has no sprite\n    at new r (https://game.example.test/play/game.min.js:1:544)\n    at s (https://game.example.test/play/game.min.js:1:586)\n    at https://game.example.test/play/index.html:5:25"
+      },
+      "eval": {
+        "type": "TypeError",
+        "message": "Cannot read properties of null (reading 'x')",
+        "stack": "TypeError: Cannot read properties of null (reading 'x')\n    at spawn (eval at i (https://game.example.test/play/game.min.js:1:636), <anonymous>:1:26)\n    at eval (eval at i (https://game.example.test/play/game.min.js:1:636), <anonymous>:1:30)\n    at eval (<anonymous>)\n    at i (https://game.example.test/play/game.min.js:1:636)\n    at https://game.example.test/play/index.html:5:25"
+      }
+    }
+  }
+}

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HintDot canvas example</title>
+  <style>
+    body { margin: 0; background: #111; color: #eee; font: 15px system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; }
+    canvas { background: #1d2330; margin-top: 12px; touch-action: none; width: 720px; max-width: 100%; height: auto; }
+    .bar { display: flex; gap: 8px; margin: 10px; align-items: center; }
+    button { font: inherit; padding: 6px 12px; }
+    .setup { color: #9aa3b5; font-size: 13px; max-width: 480px; text-align: center; }
+    .setup p { margin: 4px 0; }
+    #consent { position: fixed; inset: auto 0 0 0; background: #263043; padding: 12px; display: flex; gap: 8px; justify-content: center; align-items: center; }
+    #consent[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <span id="hud">Level 1</span>
+    <button id="restart">Restart level</button>
+    <button id="boom">Throw an error</button>
+  </div>
+  <canvas id="game" width="720" height="480"></canvas>
+  <p>Arrow keys or WASD: reach the green square before the time runs out. Red walls and purple enemies kill.</p>
+  <!-- Where this example's events go: its key and service come from the address. -->
+  <div id="setup" class="setup"></div>
+  <div id="consent" hidden>
+    <span>May this game send anonymous play statistics?</span>
+    <button id="yes">Yes</button>
+    <button id="no">No</button>
+  </div>
+
+  <!-- The SDK, shipped in the game's own folder. -->
+  <script src="hintdot.min.js"></script>
+  <script>
+    /*
+     * The key and the service come from the address for this example (?key=hd_...&endpoint=...).
+     * A real game writes its key here.
+     */
+    const params = new URLSearchParams(location.search)
+    HintDot.init({
+      apiKey: params.get("key") || "hd_your_key",
+      endpoint: params.get("endpoint") || undefined,
+      appVersion: "1.0.0",
+      verboseLog: params.has("verbose"),
+    })
+
+    /* The default full mode sends nothing until the player answers. */
+    const consent = document.getElementById("consent")
+    consent.hidden = HintDot.consent !== "unknown"
+    document.getElementById("yes").onclick = () => { HintDot.setConsent(true); consent.hidden = true }
+    document.getElementById("no").onclick = () => { HintDot.setConsent(false); consent.hidden = true }
+
+    /*
+     * Each level is harder than the one before: walls, enemies walking from `from` to `to` and back in `ms`
+     * each way, and a time limit in seconds. The Phaser example plays the same levels.
+     */
+    const LEVELS = [
+      { timeLimit: 20, goal: [420, 260], walls: [[200, 0, 30, 220]],
+        enemies: [{ from: [320, 40], to: [320, 280], ms: 2500 }] },
+      { timeLimit: 18, goal: [420, 40], walls: [[120, 80, 30, 240], [300, 0, 30, 220]],
+        enemies: [{ from: [160, 250], to: [284, 250], ms: 1300 }, { from: [380, 40], to: [380, 290], ms: 1500 }] },
+      { timeLimit: 12, goal: [40, 260], walls: [[0, 200, 380, 30], [100, 60, 380, 30]],
+        enemies: [{ from: [110, 140], to: [364, 140], ms: 900 }, { from: [420, 100], to: [420, 290], ms: 800 },
+          { from: [80, 270], to: [360, 270], ms: 1000 }] },
+    ]
+    const SIZE = 16
+    const GOAL = 24
+    const SPEED = 180 // pixels a second
+    const canvas = document.getElementById("game")
+    const ctx = canvas.getContext("2d")
+    /*
+     * The game is 480 by 320 and the page shows it 1.5 times as large. The canvas gets a pixel for each of the
+     * screen's pixels and the drawing is scaled, so the picture stays sharp instead of being stretched.
+     */
+    const WIDTH = 480
+    const HEIGHT = 320
+    const SCALE = 1.5
+    const pixels = SCALE * (window.devicePixelRatio || 1)
+    canvas.width = Math.round(WIDTH * pixels)
+    canvas.height = Math.round(HEIGHT * pixels)
+    ctx.setTransform(pixels, 0, 0, pixels, 0, 0)
+    const hud = document.getElementById("hud")
+    const keys = new Set()
+    let level = 0
+    let player
+    let elapsed // milliseconds played: a hidden tab does not spend the level's time
+    let deadFor // milliseconds left of the death flash, 0 while alive
+
+    function startLevel(index) {
+      level = index
+      player = { x: 20, y: 20 }
+      elapsed = 0
+      deadFor = 0
+      HintDot.levelStart(level + 1)
+    }
+
+    function hits(x, y, [rx, ry, rw, rh]) {
+      return x + SIZE > rx && x < rx + rw && y + SIZE > ry && y < ry + rh
+    }
+
+    /* Where an enemy is: there and back, slowing at the turns. */
+    function enemyAt({ from, to, ms }) {
+      const u = (elapsed % (2 * ms)) / ms
+      const k = (1 - Math.cos(Math.PI * (u <= 1 ? u : 2 - u))) / 2
+      return [from[0] + (to[0] - from[0]) * k, from[1] + (to[1] - from[1]) * k]
+    }
+
+    function die(reason) {
+      HintDot.levelFail(level + 1, reason)
+      deadFor = 400
+    }
+
+    function update(delta) {
+      if (deadFor > 0) {
+        deadFor -= delta
+        if (deadFor <= 0) startLevel(level)
+        return
+      }
+      elapsed += delta
+      const step = SPEED * delta / 1000
+      if (keys.has("ArrowLeft") || keys.has("a")) player.x -= step
+      if (keys.has("ArrowRight") || keys.has("d")) player.x += step
+      if (keys.has("ArrowUp") || keys.has("w")) player.y -= step
+      if (keys.has("ArrowDown") || keys.has("s")) player.y += step
+      player.x = Math.max(0, Math.min(WIDTH - SIZE, player.x))
+      player.y = Math.max(0, Math.min(HEIGHT - SIZE, player.y))
+      const current = LEVELS[level]
+      const left = current.timeLimit - elapsed / 1000
+      hud.textContent = `Level ${level + 1}   ${Math.max(0, left).toFixed(1)} s`
+      if (current.walls.some((wall) => hits(player.x, player.y, wall))) die("wall")
+      else if (current.enemies.some((e) => hits(player.x, player.y, [...enemyAt(e), SIZE, SIZE]))) die("enemy")
+      else if (left <= 0) die("timeout")
+      else if (hits(player.x, player.y, [...current.goal, GOAL, GOAL])) {
+        HintDot.levelComplete(level + 1, Math.round(elapsed / 10) / 100)
+        if (level + 1 < LEVELS.length) startLevel(level + 1)
+        else {
+          HintDot.track("game_finished")
+          startLevel(0)
+        }
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, WIDTH, HEIGHT)
+      const current = LEVELS[level]
+      ctx.fillStyle = "#d9534f"
+      for (const [x, y, w, h] of current.walls) ctx.fillRect(x, y, w, h)
+      ctx.fillStyle = "#5cb85c"
+      ctx.fillRect(current.goal[0], current.goal[1], GOAL, GOAL)
+      ctx.fillStyle = "#a45ee5"
+      for (const enemy of current.enemies) ctx.fillRect(...enemyAt(enemy), SIZE, SIZE)
+      ctx.fillStyle = deadFor > 0 ? "#777" : "#f0ad4e"
+      ctx.fillRect(player.x, player.y, SIZE, SIZE)
+    }
+
+    let last = performance.now()
+    function loop(now) {
+      /* A frame after a hidden tab or a freeze counts as one short frame. */
+      update(Math.max(0, Math.min(now - last, 100)))
+      last = now
+      draw()
+      requestAnimationFrame(loop)
+    }
+
+    addEventListener("keydown", (e) => keys.add(e.key))
+    addEventListener("keyup", (e) => keys.delete(e.key))
+    document.getElementById("restart").onclick = () => startLevel(level)
+    document.getElementById("boom").onclick = () => {
+      /* An uncaught error in the game's own code: reported with its stack. */
+      const enemy = undefined
+      enemy.takeDamage(10)
+    }
+    startLevel(0)
+    requestAnimationFrame(loop)
+  </script>
+  <script type="module">
+    import { showErrorToasts } from "../shared/error-toast.js"
+    import { showSetupNote } from "../shared/setup-note.js"
+    showSetupNote(document.getElementById("setup"), HintDot)
+    showErrorToasts(document.getElementById("boom"), HintDot)
+  </script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+## 0.1.0-rc.1
+
+First version.
+
+* **One file for a `<script>` tag** (`hintdot.min.js`) and an ES module with type declarations. No
+  dependencies.
+* **Queue in `localStorage`** with batches and backoff. A full queue drops ordinary events first and keeps
+  `session_start` and `session_end`. A closed tab, a reload and days offline lose nothing.
+* **Sessions** from the page's visibility and focus, with recovery of a session a closed tab left open, and
+  `heartbeat` with the engaged time so far.
+* **Consent modes.** Full mode sends nothing until the player answers. Anonymous mode collects without an
+  identifier. An opt-out stops everything.
+* **Levels** with `attempt` and `passes` counted on the device. "Delete all data" in HintDot resets them too: the
+  server names the app's data epoch in each answer, and a new one clears the counts in every tab of the game.
+* **Frame rate** on `session_end`, with `setLoading` and `setQuality`. The browser's animation frames by default,
+  or the game's own with `collectFps: "manual"` and `HintDot.frame()`.
+* **Device** on `session_start`: cores, memory, graphics card, screen, language, device type, and the OS
+  version from client hints in Chromium browsers (Windows 11 apart from 10). The screen is in physical pixels
+  and stays 1920x1080 under Windows scaling or a page zoom, not one pixel off.
+* **Errors** from uncaught errors, unhandled rejections and the console, with parsed frames.
+* **Tabs.** Each tab plays its own session, one sends at a time, and a consent answer reaches every tab.
