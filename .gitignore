@@ -4,3 +4,5 @@ coverage/
 test-results/
 playwright-report/
 examples/*/hintdot.min.js
+.idea/
+*.iml
