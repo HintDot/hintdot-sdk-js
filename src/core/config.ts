@@ -51,7 +51,7 @@ export interface ClientConfig {
   engine: string
   /** The engine's version, sent on every event. Empty when unknown. */
   engineVersion: string
-  /** True for development builds: hidden in reports, sent every 2 seconds. */
+  /** True for development builds: queued events are sent every 2 seconds. Stays on the device. */
   debug: boolean
   reportLevel: HintDotReportLevel
   /** True to log every event queued, held or dropped and every send's outcome. */

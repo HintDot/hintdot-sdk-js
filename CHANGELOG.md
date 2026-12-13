@@ -10,7 +10,11 @@ First version.
   `heartbeat` with the engaged time so far.
 * **Consent modes.** Full mode sends nothing until the player answers. Anonymous mode collects without an
   identifier. An opt-out stops everything.
-* **Levels** with `attempt` and `passes` counted on the device.
-* **Frame rate** on `session_end`, with `setLoading` and `setQuality`.
+* **Levels** with `attempt` and `passes` counted on the device. "Delete all data" in HintDot resets them too: the
+  server names the app's data epoch in each answer, and a new one clears the counts in every tab of the game.
+* **Frame rate** on `session_end`, with `setLoading` and `setQuality`. The browser's animation frames by default,
+  or the game's own with `collectFps: "manual"` and `HintDot.frame()`.
+* **Device** on `session_start`: cores, memory, graphics card, screen, language, device type, and the OS
+  version from client hints in Chromium browsers (Windows 11 apart from 10).
 * **Errors** from uncaught errors, unhandled rejections and the console, with parsed frames.
 * **Tabs.** Each tab plays its own session, one sends at a time, and a consent answer reaches every tab.

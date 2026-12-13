@@ -1,6 +1,6 @@
 import type { ConsoleKind, HintDotClient } from "../core/client"
 import { reportRank, type HintDotReportLevel } from "../core/config"
-import { frameAt } from "../core/stack"
+import { MAX_LINE, frameAt } from "../core/stack"
 
 /* What nobody can act on: a script from another origin without crossorigin, and the ResizeObserver loop. */
 const NOISE = /^(?:Uncaught )?(?:Script error\.?|ResizeObserver loop (?:limit exceeded|completed with undelivered notifications)\.?)$/
@@ -17,8 +17,35 @@ export function describe(thrown: unknown, fallbackType: string, fallbackMessage 
       stack: typeof error!.stack === "string" ? error!.stack : "",
     }
   }
-  const message = thrown === undefined || thrown === null ? fallbackMessage : String(thrown)
-  return { type: fallbackType, message, stack: "" }
+  if (thrown === undefined || thrown === null) return { type: fallbackType, message: fallbackMessage, stack: "" }
+  if (typeof thrown !== "object") return { type: fallbackType, message: safeString(thrown), stack: "" }
+  /*
+   * Any other object (`reject({ code: 1 })`): named by its class, if it has one of its own, and told by its
+   * message, or by its own text, or as JSON. "[object Object]" would put every such error in one group.
+   */
+  const value = thrown as { message?: unknown; stack?: unknown }
+  const type = className(thrown) ?? fallbackType
+  if (typeof value.message === "string") {
+    return { type, message: value.message, stack: typeof value.stack === "string" ? value.stack : "" }
+  }
+  const own = safeString(thrown)
+  return { type, message: own.startsWith("[object ") ? text(thrown) : own, stack: "" }
+}
+
+/* The name of the object's own class: none for a plain object, an array or one without a prototype. */
+function className(value: object): string | null {
+  const made = (Object.getPrototypeOf(value) as { constructor?: unknown } | null)?.constructor
+  if (typeof made !== "function" || made === Object || made === Array || !made.name) return null
+  return made.name
+}
+
+/* `String(value)`, or "[object Object]" for a value it throws for (an object without a prototype). */
+function safeString(value: unknown): string {
+  try {
+    return String(value)
+  } catch {
+    return "[object Object]"
+  }
 }
 
 /** Reports a thrown value the game caught itself, or one the page did not catch. Never throws. */
@@ -99,13 +126,35 @@ function callerStack(): string {
   return (lines[0]?.startsWith("Error") ? lines.slice(3) : lines.slice(2)).join("\n")
 }
 
+/*
+ * A console argument as text, JSON for an object, read only up to about `MAX_LINE` characters: past them a
+ * value is left out unread and a long array or object is cut, so a game logging its whole level every frame
+ * pays for a line's worth. What is left out lies past the part that can be sent.
+ */
 function text(arg: unknown): string {
   if (typeof arg === "string") return arg
   if (arg instanceof Error) return `${arg.name}: ${arg.message}`
+  let budget = MAX_LINE
   try {
-    const json = JSON.stringify(arg)
-    return json === undefined ? String(arg) : json
+    const json = JSON.stringify(arg, (key: string, value: unknown) => {
+      if (budget <= 0) return undefined
+      budget -= key.length + 2
+      if (value === null || typeof value !== "object") {
+        budget -= String(value).length
+        return value
+      }
+      /* An element takes at least 2 characters ("0,"), an entry at least 5 ('"":0,'): the rest is past the budget. */
+      const elements = Math.max(Math.ceil(budget / 2), 0)
+      if (Array.isArray(value)) return value.length > elements ? value.slice(0, elements) : value
+      const entries = Math.max(Math.ceil(budget / 5), 0)
+      const keys = Object.keys(value)
+      if (keys.length <= entries || typeof (value as { toJSON?: unknown }).toJSON === "function") return value
+      const some: Record<string, unknown> = {}
+      for (const name of keys.slice(0, entries)) some[name] = (value as Record<string, unknown>)[name]
+      return some
+    })
+    return json === undefined ? safeString(arg) : json
   } catch {
-    return String(arg)
+    return safeString(arg)
   }
 }

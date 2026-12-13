@@ -109,7 +109,7 @@ describe("the stored queue", () => {
   /* Scenario H1. */
   it("an unreadable stored state is reset with a warning", () => {
     const r = rig({ mode: "full" })
-    r.store.values.set(r.client.stateKey, "{not json")
+    r.store.values.set(r.client.stateKeys[0]!, "{not json")
     const again = r.reopen()
     expect(again.consent).toBe("unknown")
     expect(r.log.warnings.some((w) => w.includes("unreadable"))).toBe(true)

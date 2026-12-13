@@ -1,8 +1,8 @@
 /*
  * The end-to-end tests' server: the repository's files on two origins, so a game can run in an iframe of
  * another site as on itch.io (the portal page on PORTAL, the game on GAME), and a stub of HintDot's ingestion
- * endpoint that keeps every batch. GET /__events gives the events received, POST /__reset forgets them, POST
- * /__answer?status=503 sets the status of the next answers.
+ * endpoint that keeps every batch. GET /__events gives the events received (?key=hd_... only those sent with that
+ * API key), POST /__reset forgets them, POST /__answer?status=503 sets the status of the next answers.
  */
 import { createServer } from "node:http"
 import { readFile } from "node:fs/promises"
@@ -29,10 +29,14 @@ async function handle(request, response) {
     let body = ""
     for await (const chunk of request) body += chunk
     const batch = JSON.parse(body)
-    if (status >= 200 && status < 300) events.push(...batch.events.map((e) => ({ ...e, _sdk: batch.sdk, _origin: request.headers.origin })))
+    if (status >= 200 && status < 300) events.push(...batch.events.map((e) => ({ ...e, _key: batch.api_key, _sdk: batch.sdk, _origin: request.headers.origin })))
     return response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify({ success: status < 300 }))
   }
-  if (url.pathname === "/__events") return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(events))
+  if (url.pathname === "/__events") {
+    const key = url.searchParams.get("key")
+    const chosen = key ? events.filter((e) => e._key === key) : events
+    return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(chosen))
+  }
   if (url.pathname === "/__reset") {
     events = []
     status = 202

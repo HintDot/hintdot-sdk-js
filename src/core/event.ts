@@ -27,6 +27,11 @@ export interface HintDotEvent {
   stack: string
   /** An error's frames, which the server groups it by. Empty for other events, not sent. */
   frames: StackFrame[]
+  /**
+   * The app's data epoch the event's level counts were made for: the server drops the counts when the app's data
+   * was deleted since. Absent or null for an event without them, or before the SDK learned one, and then not sent.
+   */
+  dataEpoch?: number | null
 }
 
 /** The event as one line of JSON, without a line break. */
@@ -45,6 +50,7 @@ export function eventJson(e: HintDotEvent): string {
   if (e.engine) json.engine = e.engine
   if (e.engineVersion) json.engine_version = e.engineVersion
   if (e.sessionNum > 0) json.session_num = e.sessionNum
+  if (e.dataEpoch != null) json.data_epoch = e.dataEpoch
   json.props = e.props
   if (e.stack) json.stack = e.stack
   if (e.frames.length > 0) json.frames = e.frames

@@ -36,7 +36,17 @@ export interface Transport {
    * the browser took it. Absent where there is no such thing.
    */
   beacon?(url: string, body: string): boolean
+  /**
+   * The bytes a beacon may carry now. A browser lets beacons and the `keepalive` requests in flight carry 64 KB
+   * together. Absent: {@link BEACON_BYTES}.
+   */
+  beaconRoom?(): number
+  /** False where this browser has no beacon, so a refusal is not the browser's answer. Absent: it has one. */
+  canBeacon?(): boolean
 }
+
+/** What a beacon may carry when the transport does not say: the browser's 64 KB, less a margin. */
+export const BEACON_BYTES = 60 * 1024
 
 /**
  * A string store that survives a reload, `localStorage` in the browser. Every key the SDK uses starts with

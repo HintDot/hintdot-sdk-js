@@ -4,8 +4,8 @@ import type { HttpResult, Transport } from "../core/host"
 export const TIMEOUT_MS = 30_000
 
 /*
- * A browser lets the requests a page starts with `keepalive` (those that outlive the page) carry 64 KB of body
- * together, not each. A request over what is left fails at once, so the SDK keeps a margin and sends a larger
+ * A browser lets the requests a page starts with `keepalive` (those that outlive the page) and its beacons carry
+ * 64 KB of body together, not each. A request over what is left fails at once, so the SDK keeps a margin and sends a larger
  * body without `keepalive`: it then dies with the page, and the queue sends it on the next visit.
  */
 const KEEPALIVE_BUDGET = 60 * 1024
@@ -46,6 +46,15 @@ export const fetchTransport: Transport = {
       if (timer !== null) clearTimeout(timer)
       if (keepalive) keepaliveBytes -= size
     }
+  },
+
+  /* The browser's 64 KB for beacons and keepalive requests, less a margin and what this page has in flight. */
+  beaconRoom(): number {
+    return KEEPALIVE_BUDGET - keepaliveBytes
+  },
+
+  canBeacon(): boolean {
+    return typeof navigator === "object" && typeof navigator.sendBeacon === "function"
   },
 
   /* text/plain keeps the beacon a simple request: no CORS preflight, which a closing page could not wait for. */

@@ -13,7 +13,7 @@
 </head>
 <body>
   <h1>HintDot playground</h1>
-  <p>Every call of the SDK on one page, with what it holds and its log. Open it with <code>?key=hd_...&amp;endpoint=...&amp;debug=false</code>, see the README.</p>
+  <p>Every call of the SDK on one page, with what it holds and its log. Open it with <code>?key=hd_...&amp;endpoint=...</code>, see the README.</p>
 
   <fieldset>
     <legend>Start</legend>
@@ -76,7 +76,6 @@
     document.getElementById("init").onclick = () => HintDot.init({
       apiKey: params.get("key") || "hd_your_key",
       endpoint: params.get("endpoint") || undefined,
-      debug: params.get("debug") === "false" ? false : undefined,
       mode: document.getElementById("mode").value,
       reportLevel: document.getElementById("level").value,
       verboseLog: true,

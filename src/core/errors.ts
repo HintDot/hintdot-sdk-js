@@ -17,9 +17,12 @@ export interface StackFrame {
 }
 
 /**
- * What an error is grouped by, the server's grouping rule: the function of the first in-app frame, or without
- * one the message with quoted text, hex ids and numbers masked. Used to dedup on the device. A change here is
- * a change in the server and in every other SDK.
+ * What an error is grouped by, the server's grouping rule for a browser game: the function of the first in-app
+ * frame, or without one the file of the first in-app frame and the message with hex ids and numbers masked,
+ * quoted text kept ({@link ErrorKey.scriptMessage}). A JavaScript message names what failed in quotes ("reading
+ * 'map'"), and V8 leaves many functions unnamed. A console line is keyed by its message with quoted text masked
+ * too ({@link ErrorKey.message}), as in every SDK. Used to dedup on the device. A change here is a change in the
+ * server.
  */
 export const ErrorKey = {
   /** The masked message is cut to this many characters. */
@@ -36,13 +39,25 @@ export const ErrorKey = {
 
   /** `message` with quoted text masked as `'*'`, then hex ids as `*`, then numbers as `#`, cut. */
   message(message: string): string {
-    if (!message) return ""
-    const masked = message
-      .replace(/'[^']*'|"[^"]*"/g, "'*'")
-      .replace(/0x[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,}/g, "*")
-      .replace(/[0-9]+(\.[0-9]+)?/g, "#")
-    return cut(masked, ErrorKey.maxMessage)
+    return message ? masked(message.replace(/'[^']*'|"[^"]*"/g, "'*'")) : ""
   },
+
+  /**
+   * The key of an error without a named in-app frame: the first in-app frame's file, a space and `message` with
+   * hex ids as `*` and numbers as `#`, quoted text kept, cut. The message alone when no frame is in-app.
+   */
+  scriptMessage(frames: readonly StackFrame[], message: string): string {
+    const file = (frames.find((frame) => frame.in_app)?.file || "").trim()
+    const text = message ? masked(message) : ""
+    return file ? `${file} ${text}` : text
+  },
+}
+
+/* Hex ids as `*`, then numbers as `#`, cut. */
+function masked(text: string): string {
+  return cut(text
+    .replace(/0x[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,}/g, "*")
+    .replace(/[0-9]+(\.[0-9]+)?/g, "#"), ErrorKey.maxMessage)
 }
 
 /**
@@ -56,11 +71,11 @@ export class ErrorFilter {
 
   private readonly seen = new Set<string>()
 
-  /** True the first time this type and first in-app frame (or, without one, type and masked message) occur. */
+  /** True the first time this type and first in-app frame (or, without one, type and {@link ErrorKey.scriptMessage}) occur. */
   admit(type: string, message: string, frames: readonly StackFrame[]): boolean {
     if (this.seen.size >= ErrorFilter.maxPerSession) return false
     const frame = ErrorKey.frame(frames)
-    const key = frame ? `${type}\nframe\n${frame}` : `${type}\nmessage\n${ErrorKey.message(message)}`
+    const key = frame ? `${type}\nframe\n${frame}` : `${type}\nmessage\n${ErrorKey.scriptMessage(frames, message)}`
     return this.add(key)
   }
 

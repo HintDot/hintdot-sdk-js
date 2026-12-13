@@ -44,9 +44,9 @@ warning in the console with a `[HintDot]` prefix.
 | `mode` | `"full"` | `full` sends nothing until `setConsent(true)`, then counts returning players. `anonymous` collects at once without an identifier: your choice for the whole game, which needs a legal basis without consent. |
 | `appVersion`, `build` | `""` | A new one is reported once as `app_update`. |
 | `engine`, `engineVersion` | `""` | `phaser`, `pixi`, `construct`, empty for a plain canvas. |
-| `debug` | true on `localhost` and `file:` | Development events: hidden in reports, sent every 2 seconds. |
+| `debug` | true on `localhost` and `file:` | Sends queued events every 2 seconds. The server is not told: give a game in development its own app and key. |
 | `reportLevel` | `"warnings"` | `none`, `exceptions` (uncaught errors and rejections), `errors` (adds `console.error`), `warnings` (adds `console.warn`), `logs` (adds every console line). |
-| `collectFps` | `true` | The frame rate, from `requestAnimationFrame`, sent on `session_end`. |
+| `collectFps` | `true` | The frame rate, sent on `session_end`. `true` counts the browser's animation frames: the game's own when it draws on each of them (Phaser, PixiJS, Three.js and Unity by default) and slower with a heavy game, but not with a frame rate limit, a loop on `setTimeout` or a paused menu still on screen. `"manual"`: the game calls `HintDot.frame()` once per frame it draws, in Phaser `game.events.on("poststep", () => HintDot.frame())`. `false`: none. |
 | `verboseLog` | `false` | Logs every event and send to the console. |
 | `endpoint` | `https://api.hintdot.com` | |
 
@@ -78,14 +78,18 @@ consent question given in one tab holds in the others at once.
   tested with fakes for the clock, the transport and the storage.
 - `src/browser/`: the browser layer (`HintDot`, the page's lifecycle, error and console hooks, `localStorage`,
   `fetch` and `sendBeacon`, Web Locks across tabs, device properties).
-- `examples/canvas/`: a small game on a plain canvas, the one the end-to-end tests play.
+- `examples/canvas/`: a small game on a plain canvas, the one the end-to-end tests play. Walls, enemies and a
+  time limit kill the player, each death a `level_fail` with its reason (`wall`, `enemy`, `timeout`), and each
+  of the three levels is harder than the one before.
 - `examples/playground/`: every call of the SDK on one page, with its status and log.
+- `examples/phaser/`: the same game in Phaser 3 and TypeScript, with the SDK from npm.
 
 ## Try the examples
 
 The examples read the app key and the service from the page's address: `?key=<key>&endpoint=<url>`. Without
 `key` they send with the placeholder `hd_your_key`, which the server refuses (HTTP 401). Without `endpoint`
-they send to `https://api.hintdot.com`. A real game writes its key in `HintDot.init` instead: a game in an
+they send to `https://api.hintdot.com`. A note under the game says where the events go, whether the reports will
+show them and what the player answered about consent (`examples/shared/setup-note.js`). A real game writes its key in `HintDot.init` instead: a game in an
 iframe, as on itch.io, never sees the page's address.
 
 To see what the SDK sends without a HintDot account, run the stub server of the end-to-end tests. It serves
@@ -101,9 +105,21 @@ press **Yes** (the default full mode sends nothing before the player's answer) a
 are at http://127.0.0.1:4100/__events, and `verbose` logs each event and send to the browser's console.
 
 To see the events in HintDot's reports, create a Game app on hintdot.com, copy its key from the app's
-Setup page, and open the example with `?key=<that key>&debug=false` and no `endpoint`. Without
-`debug=false`, events from `localhost`, `127.0.0.1` and a `file:` page are marked as development ones, which
-the reports hide by default.
+Setup page, and open the example with `?key=<that key>` and no `endpoint`.
+
+The Phaser example is built first, after the SDK, and then opened from the same server at
+http://127.0.0.1:4100/examples/phaser/dist/index.html?key=hd_test&endpoint=http://127.0.0.1:4100&verbose:
+
+```
+cd examples/phaser
+npm install
+npm run build
+```
+
+`npm run dev` there serves it with Vite instead. The game is at the root of the address Vite prints, for example
+http://localhost:5173/?key=hd_test&endpoint=http://127.0.0.1:4100&verbose. The port is the next free one when
+5173 is taken. Vite serves only that example's folder, so `/examples/phaser/dist/` is the built game on the stub
+server above, not a path of the dev server.
 
 Open an example from a server, not as a file: some browsers and previews do not load `hintdot.min.js` next
 to a page opened from disk.

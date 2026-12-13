@@ -1,0 +1,71 @@
+{
+  "browser": "webkit",
+  "version": "27.2",
+  "page": "https://game.example.test/play/index.html",
+  "cases": {
+    "game.js": {
+      "method": {
+        "type": "TypeError",
+        "message": "null is not an object (evaluating 'this.level.gravity')",
+        "stack": "jump@https://game.example.test/play/game.js:11:22\nmethod@https://game.example.test/play/game.js:16:31\ncaught@https://game.example.test/play/game.js:75:15\nmethod@https://game.example.test/play/game.js:82:23\n@https://game.example.test/play/index.html:5:28\nglobal code@https://game.example.test/play/index.html:9:3"
+      },
+      "handler": {
+        "type": "ReferenceError",
+        "message": "Can't find variable: undefinedFunction",
+        "stack": "@https://game.example.test/play/game.js:24:24\nclick@[native code]\nhandler@https://game.example.test/play/game.js:29:15\n@https://game.example.test/play/index.html:5:28"
+      },
+      "callback": {
+        "type": "RangeError",
+        "message": "level 7 is out of range",
+        "stack": "@https://game.example.test/play/game.js:36:27\nforEach@[native code]\ncallback@https://game.example.test/play/game.js:35:17\n@https://game.example.test/play/index.html:5:28"
+      },
+      "async": {
+        "type": "Error",
+        "message": "level file is missing",
+        "stack": "loadLevel@https://game.example.test/play/game.js:45:18"
+      },
+      "constructor": {
+        "type": "TypeError",
+        "message": "enemy has no sprite",
+        "stack": "Enemy@https://game.example.test/play/game.js:55:26\nconstructorCase@https://game.example.test/play/game.js:59:14\n@https://game.example.test/play/index.html:5:28"
+      },
+      "eval": {
+        "type": "TypeError",
+        "message": "null is not an object (evaluating 'null.x')",
+        "stack": "spawn@\neval code@\neval@[native code]\nevalCase@https://game.example.test/play/game.js:67:14\n@https://game.example.test/play/index.html:5:28"
+      }
+    },
+    "game.min.js": {
+      "method": {
+        "type": "TypeError",
+        "message": "null is not an object (evaluating 'this.level.gravity')",
+        "stack": "jump@https://game.example.test/play/game.min.js:1:67\nc@https://game.example.test/play/game.min.js:1:115\nh@https://game.example.test/play/game.min.js:1:717\nmethod@https://game.example.test/play/game.min.js:1:770\n@https://game.example.test/play/index.html:5:28\nglobal code@https://game.example.test/play/index.html:9:3"
+      },
+      "handler": {
+        "type": "ReferenceError",
+        "message": "Can't find variable: undefinedFunction",
+        "stack": "@https://game.example.test/play/game.min.js:1:249\nclick@[native code]\no@https://game.example.test/play/game.min.js:1:275\n@https://game.example.test/play/index.html:5:28"
+      },
+      "callback": {
+        "type": "RangeError",
+        "message": "level 7 is out of range",
+        "stack": "@https://game.example.test/play/game.min.js:1:334\nforEach@[native code]\na@https://game.example.test/play/game.min.js:1:308\n@https://game.example.test/play/index.html:5:28"
+      },
+      "async": {
+        "type": "Error",
+        "message": "level file is missing",
+        "stack": "u@https://game.example.test/play/game.min.js:1:441"
+      },
+      "constructor": {
+        "type": "TypeError",
+        "message": "enemy has no sprite",
+        "stack": "r@https://game.example.test/play/game.min.js:1:557\ns@https://game.example.test/play/game.min.js:1:586\n@https://game.example.test/play/index.html:5:28"
+      },
+      "eval": {
+        "type": "TypeError",
+        "message": "null is not an object (evaluating 'null.x')",
+        "stack": "spawn@\neval code@\neval@[native code]\ni@https://game.example.test/play/game.min.js:1:636\n@https://game.example.test/play/index.html:5:28"
+      }
+    }
+  }
+}

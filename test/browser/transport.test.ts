@@ -22,6 +22,28 @@ describe("the fetch transport", () => {
     expect(retryAfterMs(null)).toBeUndefined()
   })
 
+  /* Scenario T8: a browser without a beacon is not one that refused it. */
+  it("says whether the browser has a beacon", () => {
+    vi.stubGlobal("navigator", {})
+    expect(fetchTransport.canBeacon!()).toBe(false)
+    vi.stubGlobal("navigator", { sendBeacon: () => true })
+    expect(fetchTransport.canBeacon!()).toBe(true)
+  })
+
+  /* Scenario T8: beacons share the 64 KB with the keepalive requests in flight. */
+  it("leaves a beacon the room the keepalive requests in flight do not take", async () => {
+    let answer: () => void = () => {}
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => {
+      answer = () => resolve({ status: 202, text: async () => "", headers: { get: () => null } })
+    })))
+    const room = fetchTransport.beaconRoom!()
+    const sending = fetchTransport.post("https://x.test", "x".repeat(10_000))
+    expect(fetchTransport.beaconRoom!()).toBe(room - 10_000)
+    answer()
+    await sending
+    expect(fetchTransport.beaconRoom!()).toBe(room)
+  })
+
   /* The browser's 64 KB for requests that outlive the page is shared: a larger body goes without keepalive. */
   it("sends a body past the keepalive budget without keepalive", async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ status: 202, text: async () => "", headers: { get: () => null } }))

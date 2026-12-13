@@ -127,21 +127,26 @@ export class EventQueue {
   }
 
   /**
-   * The newest stored batches, together at most `maxLines` events, whole batches only, in time order: what a
-   * closing page hands the browser, its session's end among them. Null when none waits.
+   * The newest stored events, in time order, that fit together with a comma each in `maxBytes` of UTF-8: what a
+   * closing page hands the browser, its session's end among them. Nothing is deleted, so whole batches are not
+   * needed. An event too large is passed over for older ones. At most `maxLines` events are looked at.
    */
-  newest(maxLines: number = EventQueue.maxEventsPerBatch): QueuedBatch | null {
-    const keys: string[] = []
-    const lines: string[] = []
+  newest(maxLines: number, maxBytes: number): string[] {
+    const picked: string[] = []
+    let looked = 0
+    let left = maxBytes
     for (const key of this.sortedKeys().reverse()) {
       const batch = this.read(key)
-      if (!batch || batch.length === 0) continue
-      if (keys.length > 0 && lines.length + batch.length > maxLines) break
-      keys.unshift(key)
-      lines.unshift(...batch)
-      if (lines.length >= maxLines) break
+      if (!batch) continue
+      for (let i = batch.length - 1; i >= 0 && looked < maxLines; i--, looked++) {
+        const size = utf8Length(batch[i]!) + 1
+        if (size > left) continue
+        picked.push(batch[i]!)
+        left -= size
+      }
+      if (looked >= maxLines) break
     }
-    return keys.length > 0 ? { keys, lines } : null
+    return picked.reverse()
   }
 
   /** Deletes a sent or rejected batch. Keys already gone are ignored. */
@@ -288,4 +293,20 @@ function lineTime(line: string): number {
   } catch {
     return 0
   }
+}
+
+/** The length of `text` in UTF-8, what a request body weighs. */
+export function utf8Length(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      /* A surrogate pair is one character of 4 bytes. */
+      bytes += 4
+      i++
+    } else bytes += 3
+  }
+  return bytes
 }

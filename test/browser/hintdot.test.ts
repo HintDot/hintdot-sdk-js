@@ -102,6 +102,44 @@ describe("HintDot in a page", () => {
     expect(quiet).toHaveBeenCalledWith("Texture missing: hero.png")
   })
 
+  /* Scenario E12. */
+  it("a console line with a large object reads only as much of it as can be sent", async () => {
+    const original = console.warn
+    console.warn = vi.fn()
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
+    let reads = 0
+    const tiles = Array.from({ length: 10_000 }, (_, i) => ({ get id() { reads++; return i } }))
+    console.warn("Map loaded:", { tiles })
+    HintDot.flush()
+    await settle()
+    console.warn = original
+
+    expect(reads, "a game may log its whole level every frame").toBeLessThan(1_000)
+    const [warning] = sent().filter((e) => e.name === "warning")
+    expect(warning!.props.message).toMatch(/^Map loaded: \{"tiles":\[\{"id":0\},\{"id":1\}/)
+  })
+
+  /* Scenario E12. */
+  it("a console object with many keys or its own toJSON, and several arguments, are read as far as can be sent", async () => {
+    const original = console.warn
+    console.warn = vi.fn()
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous", reportLevel: "warnings" })
+    let reads = 0
+    const wide: Record<string, number> = {}
+    for (let i = 0; i < 10_000; i++) Object.defineProperty(wide, `k${i}`, { enumerable: true, get: () => (reads++, i) })
+    console.warn("Wide:", wide)
+    console.warn("Stamp:", { toJSON: () => "2026-12-13" })
+    console.warn("Pair:", { a: 1 }, "and", [2, 3])
+    HintDot.flush()
+    await settle()
+    console.warn = original
+
+    expect(reads).toBeLessThan(300)
+    const messages = sent().filter((e) => e.name === "warning").map((e) => e.props.message as string)
+    expect(messages[0]).toMatch(/^Wide: \{"k0":0,"k1":1,/)
+    expect(messages.slice(1)).toEqual(['Stamp: "2026-12-13"', 'Pair: {"a":1} and [2,3]'])
+  })
+
   /* Scenario A7. */
   it("a hidden tab says so and sends at once", async () => {
     HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
@@ -117,6 +155,42 @@ describe("HintDot in a page", () => {
   })
 
   /* Scenario A3. */
+  /* Scenario F7. */
+  it("collectFps manual counts the game's own frames, not the browser's", async () => {
+    const raf = vi.fn(() => 0)
+    vi.stubGlobal("requestAnimationFrame", raf)
+    /* jsdom's page has no focus: frames of an unfocused game are left out. */
+    vi.spyOn(document, "hasFocus").mockReturnValue(true)
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous", collectFps: "manual" })
+    await settle()
+    /* A game capped at 30 FPS on a 60 Hz screen: 3 whole seconds of its frames. */
+    for (let i = 0; i < 4 * 30; i++) {
+      HintDot.frame()
+      await vi.advanceTimersByTimeAsync(1000 / 30)
+    }
+    window.dispatchEvent(new Event("pagehide"))
+    await settle()
+
+    expect(raf, "the SDK runs no frame loop of its own").not.toHaveBeenCalled()
+    /* Pages of earlier tests still listen on this window: their sessions end too. */
+    const events = sent() as (Sent & { session_id: string })[]
+    const start = events.find((e) => e.name === "session_start")!
+    const end = events.find((e) => e.name === "session_end" && e.session_id === start.session_id)!
+    expect(end.props).toMatchObject({ fps_median: 30 })
+  })
+
+  /* Scenario F7. */
+  it("HintDot.frame without collectFps manual is ignored with one warning", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.resetModules()
+    const { HintDot: fresh } = await import("../../src/browser/hintdot")
+    fresh.init({ apiKey: "hd_test", mode: "anonymous" })
+    fresh.frame()
+    fresh.frame()
+    await settle()
+    expect(warn.mock.calls.filter(([m]) => String(m).includes("HintDot.frame"))).toHaveLength(1)
+  })
+
   it("leaving the page ends the session and sends it at once, a page kept in the cache only pauses", async () => {
     HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
     await settle()
@@ -140,9 +214,9 @@ describe("HintDot in a page", () => {
     HintDot.init({ apiKey: "hd_test", mode: "full" })
     HintDot.setConsent(true)
     await settle()
-    const key = Object.keys(localStorage).find((k) => k.endsWith(".state"))!
-    const state = JSON.parse(localStorage.getItem(key)!) as Record<string, unknown>
-    localStorage.setItem(key, JSON.stringify({ ...state, consent: "denied", installId: null }))
+    /* The answers have a key of their own, which only an answer writes. */
+    const key = Object.keys(localStorage).find((k) => k.endsWith(".consent"))!
+    localStorage.setItem(key, JSON.stringify({ consent: "denied", optedOut: false, installId: null }))
     window.dispatchEvent(new StorageEvent("storage", { key }))
     expect(HintDot.consent).toBe("denied")
     fetchMock.mockClear()

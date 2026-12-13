@@ -1,8 +1,13 @@
 /*
  * What the game reports about the player's machine on session_start, under the keys the server moves into its
  * own columns, as HintDot's Unity SDK does. A value the browser does not give is left out. The browser and the
- * OS are not read here.
+ * OS name come from the User-Agent on the server, the OS version from client hints.
  */
+
+import { gpuName } from "./gpu-name"
+import { osVersion, requestOsVersion } from "./os-version"
+
+requestOsVersion()
 
 let graphics: Record<string, string> | null = null
 
@@ -22,6 +27,8 @@ export function deviceProps(): Record<string, unknown> {
     props.screen = `${Math.round(screen.width * ratio)}x${Math.round(screen.height * ratio)}`
   }
   Object.assign(props, graphicsProps())
+  const os = osVersion()
+  if (os) props.os_version = os
   return props
 }
 
@@ -52,8 +59,9 @@ function graphicsProps(): Record<string, string> {
     const info = gl.getExtension("WEBGL_debug_renderer_info")
     const renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
     const vendor = info ? gl.getParameter(info.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)
-    if (typeof renderer === "string" && renderer) graphics.gpu = renderer
-    if (typeof vendor === "string" && vendor) graphics.gpu_vendor = vendor
+    const named = gpuName(typeof renderer === "string" ? renderer : "", typeof vendor === "string" ? vendor : "")
+    if (named.gpu) graphics.gpu = named.gpu
+    if (named.gpuVendor) graphics.gpu_vendor = named.gpuVendor
     gl.getExtension("WEBGL_lose_context")?.loseContext()
   } catch {
     /* No graphics properties: the session goes without them. */

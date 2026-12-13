@@ -104,7 +104,8 @@ describe("sending", () => {
     await r.client.tick()
     const [first, second] = r.transport.requests
     expect(first!.body.sent_at).not.toBe(second!.body.sent_at)
-    expect(second!.body).toMatchObject({ api_key: "hd_test", sdk: "js/0.0.0-test", debug: false })
+    expect(second!.body).toMatchObject({ api_key: "hd_test", sdk: "js/0.0.0-test" })
+    expect(second!.body).not.toHaveProperty("debug")
     expect(first!.url).toBe("https://api.example.test/api/v1/events")
   })
 
@@ -132,7 +133,7 @@ describe("sending", () => {
     r.clock.advance(DEBUG_SEND_INTERVAL_MS)
     await r.client.tick()
     expect(r.transport.requests).toHaveLength(2)
-    expect(r.transport.requests[0]!.body.debug).toBe(true)
+    expect(r.transport.requests[0]!.body).not.toHaveProperty("debug")
   })
 
   /* Scenario N11. */

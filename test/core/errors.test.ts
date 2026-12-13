@@ -50,6 +50,26 @@ describe("errors", () => {
       .toBe("Cannot read '*' of enemy * at # for '*' *")
   })
 
+  /*
+   * Scenario E3. Without a named frame of the game's, the key is the file of its first frame and the message with
+   * quoted text kept: a JavaScript message names what failed in quotes, and V8 leaves many functions unnamed.
+   */
+  it("an error without a named frame is told apart by its file and quoted text, as the server does", () => {
+    const anonymous = (file: string): StackFrame[] => [
+      { function: "", module: "https://cdn.vendor.test/phaser.js", file: "phaser.js", in_app: false },
+      { function: "", module: `${PAGE}/${file}`, file, in_app: true },
+    ]
+    expect(ErrorKey.scriptMessage(anonymous("main.ts"), "Cannot read properties of undefined (reading 'takeDamage') at 12"))
+      .toBe("main.ts Cannot read properties of undefined (reading 'takeDamage') at #")
+    expect(ErrorKey.scriptMessage([], "Cannot read 'hp'")).toBe("Cannot read 'hp'")
+
+    const filter = new ErrorFilter()
+    expect(filter.admit("TypeError", "reading 'hp'", anonymous("main.ts"))).toBe(true)
+    expect(filter.admit("TypeError", "reading 'mp'", anonymous("main.ts")), "another property").toBe(true)
+    expect(filter.admit("TypeError", "reading 'hp'", anonymous("menu.ts")), "another file").toBe(true)
+    expect(filter.admit("TypeError", "reading 'hp'", anonymous("main.ts")), "the same").toBe(false)
+  })
+
   /* Scenario E4. */
   it("at most 50 distinct errors per session", () => {
     const filter = new ErrorFilter()
@@ -74,6 +94,53 @@ describe("errors", () => {
     const [event] = await errorEvents(r)
     expect((event!.stack as string).length).toBeLessThanOrEqual(EventRules.maxStackLength)
     expect(event!.frames as StackFrame[]).toHaveLength(50)
+  })
+
+  /* Scenario E12. */
+  it("a long message or stack line is cut before it is read, so it costs no more than a short one", async () => {
+    const r = rig({ reportLevel: "logs" })
+    /* No spaces: the address pattern tries each "/" as a start, so the time grows as the square of the length. */
+    const long = "/".repeat(64 * 1024)
+    const started = performance.now()
+    r.client.reportLog("warn", long, "")
+    r.client.reportError("Error", long, chromeStack("Error", long, `boot (${PAGE}/game.js:1:1)`))
+    r.client.reportError("TypeError", "short", chromeStack("TypeError", "short", `step (${PAGE}/${long}/game.js:2:1)`))
+    const spent = performance.now() - started
+
+    expect(spent, "a 64 KB line took over a second before the cut").toBeLessThan(200)
+    const events = await errorEvents(r)
+    expect(events).toHaveLength(3)
+    for (const event of events) {
+      expect((event.props as { message: string }).message.length).toBeLessThanOrEqual(EventRules.maxValueLength)
+      expect(((event.stack as string | undefined) ?? "").length).toBeLessThanOrEqual(EventRules.maxStackLength)
+    }
+    expect(events[1]!.frames, "the frame after a long header is still read").toHaveLength(1)
+  })
+
+  /* Scenario E7, E12. */
+  it("a query the cut splits loses what is left of it, in the message and the stack", async () => {
+    const r = rig({ reportLevel: "logs" })
+    for (const [tag, before] of [["early", 10], ["inside", 977], ["after", 988]] as const) {
+      /* The cut at 1024 characters falls inside the token, or just after the "?". Masked alike, so tagged. */
+      const message = `${tag}${"w".repeat(before)} https://api.example.test/save?token=s3cret${"x".repeat(3000)}`
+      r.client.reportLog("warn", message, "")
+      r.client.reportError(`E${before}`, message, chromeStack(`E${before}`, message, `save (${PAGE}/game.js:1:2)`))
+    }
+    const events = await errorEvents(r)
+    expect(events).toHaveLength(6)
+    expect(JSON.stringify(events)).not.toMatch(/s3c|token=/)
+  })
+
+  /* Scenario E12. */
+  it("a Firefox or Safari stack with long lines is cut too, and a frame cut short is text", async () => {
+    const r = rig()
+    const long = "/".repeat(64 * 1024)
+    const started = performance.now()
+    r.client.reportError("Error", long, [`boot@${PAGE}/game.js:1:1`, `${long}@${PAGE}/game.js:2:1`, `step@${PAGE}/${long}?t=s3cret:3:1`].join("\n"))
+    expect(performance.now() - started).toBeLessThan(200)
+    const [event] = await errorEvents(r)
+    expect((event!.frames as StackFrame[]).map((f) => f.line), "the long lines are no frames").toEqual([1])
+    expect(event!.stack as string).not.toContain("s3cret")
   })
 
   /* Scenario E7. */

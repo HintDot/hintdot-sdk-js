@@ -7,8 +7,8 @@ import type { Log } from "./host"
 import { anonymousWeekOf, keyHash, uuidV7 } from "./ids"
 import { EventQueue } from "./queue"
 import { EventRules, checkEvent, cut, type Props } from "./rules"
-import { SESSION_TIMEOUT_MS, SessionTracker, type SessionSnapshot } from "./session"
-import { noQuery, onlyExtensions, parseStack } from "./stack"
+import { SESSION_TIMEOUT_MS, SessionTracker, type SessionOwner, type SessionSnapshot } from "./session"
+import { noQuery, onlyExtensions, parseStack, shortLines } from "./stack"
 import { StateStore, freshState, type HintDotConsent, type SdkState } from "./state"
 
 /** What the SDK holds and how sending goes, for a developer's debug overlay. */
@@ -93,6 +93,8 @@ export class HintDotClient {
   private lastEmit = 0
   private loading = false
   private quality: string | null = null
+  /* The device keys the open session's session_start carried: null for a session this page did not start. */
+  private startDevice: ReadonlySet<string> | null = null
 
   /** Throws when the key or the endpoint is empty: the one mistake that is the developer's to fix at once. */
   constructor(
@@ -109,15 +111,15 @@ export class HintDotClient {
         url: config.endpoint.replace(/\/+$/, "") + INGEST_PATH,
         apiKey: config.apiKey,
         sdk: config.sdk,
-        debug: config.debug,
         intervalMs: config.debug ? DEBUG_SEND_INTERVAL_MS : SEND_INTERVAL_MS,
         verbose: config.verboseLog,
+        dataEpoch: (epoch) => this.onDataEpoch(epoch),
       })
   }
 
-  /** The storage key of the shared state: a write to it by another tab calls for {@link syncState}. */
-  get stateKey(): string {
-    return this.store.stateKey
+  /** The storage keys of the shared state: a write to one of them by another tab calls for {@link syncState}. */
+  get stateKeys(): readonly string[] {
+    return [this.store.stateKey, this.store.answersKey]
   }
 
   /** The player's stored consent answer. */
@@ -142,6 +144,7 @@ export class HintDotClient {
     this.state = this.store.load()
     if (!this.collecting) {
       this.queue.clear()
+      this.forget(this.state)
       return
     }
     this.begin(this.host.clock.now())
@@ -162,7 +165,7 @@ export class HintDotClient {
       this.store.saveSession(tabId, null)
       const props = sessionEndProps(session, session.lastActivity, "recovered")
       props.cause = "unknown"
-      this.emit("session_end", props, session.lastActivity, session.id, session.nextSeq)
+      this.emit("session_end", props, session.lastActivity, session.id, session.nextSeq, "", [], null, session.owner)
       this.info(`Ended a session another tab left open (${session.id}).`)
     }
   }
@@ -188,13 +191,14 @@ export class HintDotClient {
     const now = this.host.clock.now()
     this.wake(now)
     const level = name === LEVEL_START || name === LEVEL_COMPLETE || name === LEVEL_FAIL
+    let epoch: number | null = null
     if (level) {
       /* A session that timed out ends first: its open start must not be closed by the next session's outcome. */
       this.ensureSession(now)
       const closes = this.closeLevel(name, clean)
-      this.countLevel(name, clean, closes)
+      if (this.countLevel(name, clean, closes)) epoch = this.state.dataEpoch
     }
-    this.trackLocked(name, clean, now)
+    this.trackLocked(name, clean, now, "", [], epoch)
     /* A funnel step: a player who quits before the interval and never returns would lose it. */
     if (level) this.dispatcher.flush()
   }
@@ -237,7 +241,7 @@ export class HintDotClient {
     const now = this.host.clock.now()
     if (this.config.mode === "anonymous") {
       this.state.consent = answer
-      this.store.save(this.state)
+      this.store.saveAnswers(this.state)
       return
     }
     if (!granted) {
@@ -245,6 +249,7 @@ export class HintDotClient {
       this.stopCollecting()
       this.queue.clear()
       this.state = { ...freshState(), consent: "denied", version: this.state.version, build: this.state.build }
+      this.store.saveAnswers(this.state)
       this.store.save(this.state)
       return
     }
@@ -255,6 +260,7 @@ export class HintDotClient {
     this.state.anonWeek = null
     this.state.firstLaunchSent = false
     this.state.sessionCount = 0
+    this.store.saveAnswers(this.state)
     if (!waited) {
       /* Collecting stopped at the "no": this is a new install from now on. */
       this.begin(now)
@@ -280,11 +286,13 @@ export class HintDotClient {
       this.stopCollecting()
       this.queue.clear()
       this.state = { ...freshState(), optedOut: true, version: this.state.version, build: this.state.build }
+      this.store.saveAnswers(this.state)
       this.store.save(this.state)
       return
     }
     this.state.optedOut = false
     /* Saved here: in full mode begin writes nothing until the player answers. */
+    this.store.saveAnswers(this.state)
     this.store.save(this.state)
     this.begin(this.host.clock.now())
   }
@@ -293,7 +301,8 @@ export class HintDotClient {
    * Another tab of the game wrote the shared state. An opt-out or a "no" there stops this tab too, without
    * clearing again. A "yes" there while this tab waits queues this tab's held events under the install id it
    * made. An opt-in or a "yes" after a "no" there starts a session here. Otherwise the level counts and the
-   * session count are taken as the larger of the two.
+   * session count are taken as the larger of the two, except that counts of another data epoch than the stored
+   * one give way to the stored: that tab heard of a deletion of the app's data.
    */
   syncState(): void {
     if (!this.open) return
@@ -304,7 +313,7 @@ export class HintDotClient {
     if (wasCollecting && !nowCollecting) {
       this.stopCollecting()
       this.queue.clear()
-      this.state = stored
+      this.forget(stored)
       return
     }
     if (!wasCollecting && nowCollecting) {
@@ -320,15 +329,19 @@ export class HintDotClient {
       return
     }
     if (!nowCollecting) {
-      this.state = stored
+      this.forget(stored)
       return
     }
-    for (const [level, count] of Object.entries(stored.levels)) {
+    if (stored.dataEpoch !== null && this.state.dataEpoch !== null && stored.dataEpoch !== this.state.dataEpoch) {
+      /* The other tab heard of a deletion of the app's data and cleared the counts: they are not merged back. */
+      this.state.levels = stored.levels
+    } else for (const [level, count] of Object.entries(stored.levels)) {
       const mine = this.state.levels[level]
       this.state.levels[level] = mine
         ? { starts: Math.max(mine.starts, count.starts), passes: Math.max(mine.passes, count.passes) }
         : count
     }
+    if (stored.dataEpoch !== null) this.state.dataEpoch = stored.dataEpoch
     this.state.sessionCount = Math.max(this.state.sessionCount, stored.sessionCount)
     this.state.firstLaunchSent = this.state.firstLaunchSent || stored.firstLaunchSent
     if (stored.anonId && stored.anonWeek && (!this.state.anonWeek || stored.anonWeek >= this.state.anonWeek)) {
@@ -441,6 +454,18 @@ export class HintDotClient {
     this.dispatcher.reset()
   }
 
+  /*
+   * Takes `stored`, which collects nothing (a "no" in full mode, an opt-out), as the state without what the
+   * answer deleted. A tab that had not yet heard of the answer may have written its counts and ids back since:
+   * they are deleted again.
+   */
+  private forget(stored: SdkState): void {
+    this.state = { ...freshState(), consent: stored.consent, optedOut: stored.optedOut, version: stored.version, build: stored.build }
+    const left = stored.installId || stored.anonId || stored.sessionCount > 0 || stored.firstLaunchSent
+      || Object.keys(stored.levels).length > 0 || stored.dataEpoch !== null
+    if (left) this.store.save(this.state)
+  }
+
   private save(): void {
     if (!this.waiting) this.store.save(this.state)
   }
@@ -533,15 +558,16 @@ export class HintDotClient {
 
   /*
    * Adds the install's counts of the event's level, so the server reads replays and attempts to a first pass
-   * off each event. Skipped without a level, without room under the property cap, and past the level cap.
+   * off each event. Skipped without a level, without room under the property cap, and past the level cap. True
+   * when the counts were added.
    */
-  private countLevel(name: string, props: Props, closes: boolean): void {
-    if (props.level === undefined || props.level === null) return
+  private countLevel(name: string, props: Props, closes: boolean): boolean {
+    if (props.level === undefined || props.level === null) return false
     const room = EventRules.maxProps - Object.keys(props).length + (ATTEMPT_PROP in props ? 1 : 0)
       + (PASSES_PROP in props ? 1 : 0)
     if (room < 2) {
       this.log.warn(`Event '${name}' has no room for the SDK's '${ATTEMPT_PROP}' and '${PASSES_PROP}': it is sent without them.`)
-      return
+      return false
     }
     const key = levelKey(props)
     let count = Object.prototype.hasOwnProperty.call(this.state.levels, key) ? this.state.levels[key] : undefined
@@ -551,7 +577,7 @@ export class HintDotClient {
           this.log.warn(`${MAX_COUNTED_LEVELS} levels are counted: events of further levels are sent without '${ATTEMPT_PROP}' and '${PASSES_PROP}'.`)
           this.levelsFullWarned = true
         }
-        return
+        return false
       }
       count = { starts: 0, passes: 0 }
       this.state.levels[key] = count
@@ -561,6 +587,23 @@ export class HintDotClient {
     props[PASSES_PROP] = count.passes
     if (name === LEVEL_COMPLETE && closes) count.passes++
     this.save()
+    return true
+  }
+
+  /*
+   * The server named the app's data epoch. Another than the kept one means the app's data was deleted there, so
+   * the level counts start again, as for a new install. The first one an install learns is only kept: whether a
+   * deletion came before cannot be told.
+   */
+  private onDataEpoch(epoch: number): void {
+    if (this.state.dataEpoch === epoch) return
+    if (this.state.dataEpoch !== null && Object.keys(this.state.levels).length > 0) {
+      this.state.levels = {}
+      this.levelsFullWarned = false
+      this.info("The app's data was deleted on the server: the level counts start again.")
+    }
+    this.state.dataEpoch = epoch
+    this.save()
   }
 
   private queueFault(name: string, type: string, message: string, stack: string, filter: ErrorFilter,
@@ -568,7 +611,7 @@ export class HintDotClient {
     const now = this.host.clock.now()
     /* A session that timed out ends first, so the new one's filters count the error afresh. */
     this.ensureSession(now)
-    const cleanMessage = cut(noQuery(String(message ?? "")), EventRules.maxValueLength)
+    const cleanMessage = cut(noQuery(shortLines(String(message ?? ""))), EventRules.maxValueLength)
     const cleanType = cut(String(type ?? ""), EventRules.maxValueLength)
     let text = ""
     let frames = fallbackFrames
@@ -594,10 +637,11 @@ export class HintDotClient {
     this.dispatcher.flush()
   }
 
-  private trackLocked(name: string, props: Props, now: number, stack = "", frames: StackFrame[] = []): void {
+  private trackLocked(name: string, props: Props, now: number, stack = "", frames: StackFrame[] = [],
+    dataEpoch: number | null = null): void {
     this.ensureSession(now)
     const current = this.tracker.current!
-    this.emit(name, props, now, current.id, this.tracker.nextSeq(), stack, frames)
+    this.emit(name, props, now, current.id, this.tracker.nextSeq(), stack, frames, dataEpoch)
   }
 
   private ensureSession(now: number): void {
@@ -613,25 +657,49 @@ export class HintDotClient {
     this.warnings.reset()
     this.logs.reset()
     this.frameStats.reset()
-    let device: Record<string, unknown> = {}
-    try {
-      device = { ...this.host.deviceProps() }
-    } catch (e) {
-      this.log.warn(`Could not read the device properties: ${String(e)}`)
-    }
+    const device = this.readDevice()
     if (this.state.installId) this.state.sessionCount++
     const check = checkEvent("session_start", device)
     if (check.problem) this.log.warn(check.problem)
+    this.startDevice = new Set(Object.keys(check.props ?? {}))
     const current = this.tracker.current!
     this.emit("session_start", check.props ?? {}, now, current.id, this.tracker.nextSeq())
     this.saveSession(now)
+  }
+
+  private readDevice(): Record<string, unknown> {
+    try {
+      return { ...this.host.deviceProps() }
+    } catch (e) {
+      this.log.warn(`Could not read the device properties: ${String(e)}`)
+      return {}
+    }
+  }
+
+  /*
+   * The device properties the platform answered only after session_start (a browser's client hints), for
+   * session_end: the server keeps the session's largest value of each.
+   */
+  private lateDevice(): Props {
+    const sent = this.startDevice
+    this.startDevice = null
+    if (!sent) return {}
+    const late: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(this.readDevice())) {
+      if (!sent.has(key)) late[key] = value
+    }
+    if (Object.keys(late).length === 0) return {}
+    const check = checkEvent("session_end", late)
+    if (check.problem) this.log.warn(check.problem)
+    return check.props ?? {}
   }
 
   private endSession(reason: string, at: number): void {
     const ended = this.tracker.end()
     if (!ended) return
     this.withFrames(ended)
-    this.emit("session_end", sessionEndProps(ended, at, reason), at, ended.id, ended.nextSeq)
+    const props = { ...sessionEndProps(ended, at, reason), ...this.lateDevice() }
+    this.emit("session_end", props, at, ended.id, ended.nextSeq)
     if (!this.waiting) this.store.saveSession(this.host.tabId, null)
     this.save()
   }
@@ -647,26 +715,33 @@ export class HintDotClient {
   private withFrames(session: SessionSnapshot): void {
     if (this.config.collectFps) session.frameSeconds = this.frameStats.histogram()
     if (this.quality) session.quality = this.quality
+    session.owner = this.owner()
+  }
+
+  /* The install id and session number events carry now. */
+  private owner(): SessionOwner {
+    return { installId: this.state.installId, sessionNum: this.state.installId ? this.state.sessionCount : 0 }
   }
 
   private emit(name: string, props: Props, at: number, sessionId: string, seq: number, stack = "",
-    frames: StackFrame[] = []): void {
+    frames: StackFrame[] = [], dataEpoch: number | null = null, owner: SessionOwner = this.owner()): void {
     const e: HintDotEvent = {
       eventId: uuidV7(this.host.clock.now(), this.host.random),
       name,
       clientTime: at,
-      installId: this.state.installId,
-      anonId: this.anonIdFor(at),
+      installId: owner.installId,
+      anonId: owner.installId ? null : this.anonIdFor(at),
       sessionId,
       seq,
       appVersion: this.config.appVersion,
       platform: this.config.platform,
       engine: this.config.engine,
       engineVersion: this.config.engineVersion,
-      sessionNum: this.state.installId ? this.state.sessionCount : 0,
+      sessionNum: owner.sessionNum,
       props,
       stack,
       frames,
+      dataEpoch,
     }
     this.lastEmit = this.host.clock.now()
     if (this.waiting) {

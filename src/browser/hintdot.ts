@@ -35,16 +35,24 @@ export interface HintDotOptions {
   /** The engine's version. */
   engineVersion?: string
   /**
-   * True for a development build: hidden in reports by default, sent every 2 seconds. Default true on
-   * `localhost`, `127.0.0.1` and a `file:` page, false elsewhere.
+   * True for a development build: queued events are sent every 2 seconds instead of 30. Default true on
+   * `localhost`, `127.0.0.1` and a `file:` page, false elsewhere. The server is not told: keep a game in
+   * development apart from the released one by giving it its own app and key.
    */
   debug?: boolean
   /** What faults and console lines are sent. Default `warnings`: errors, `console.error` and `console.warn`. */
   reportLevel?: HintDotReportLevel
   /** True to log every event queued, held or dropped and every send to the console. Default false. */
   verboseLog?: boolean
-  /** Whether the frame rate is measured and sent on `session_end`. Default true. */
-  collectFps?: boolean
+  /**
+   * Whether the frame rate is measured and sent on `session_end`. Default `true`: the SDK counts the browser's
+   * animation frames (`requestAnimationFrame`). They are the game's frames when the game draws on each of
+   * them, as Phaser, PixiJS, Three.js and Unity do by default, and they slow down with a heavy game. They are
+   * not when the game draws less often: a frame rate limit (Phaser's `fps.limit`), a loop on `setTimeout`, a
+   * paused menu that still shows. `"manual"`: the game calls {@link HintDot.frame} once per frame it draws,
+   * and the SDK runs no loop of its own. `false`: nothing is measured.
+   */
+  collectFps?: boolean | "manual"
 }
 
 /** The default service. */
@@ -64,6 +72,9 @@ const log: Log = {
 let client: HintDotClient | null = null
 let pending: ((c: HintDotClient) => void)[] = []
 let pendingWarned = false
+/* True when the game counts its own frames (`collectFps: "manual"`). */
+let manualFrames = false
+let frameWarned = false
 
 /* Runs a call on the started client, or keeps it until init. Analytics never breaks the game. */
 function call(run: (c: HintDotClient) => void): void {
@@ -123,7 +134,7 @@ function wire(c: HintDotClient, collectFps: boolean): void {
     if ((event as PageTransitionEvent).persisted) safely(() => c.onPause(false))()
   })
   window.addEventListener("storage", (event) => {
-    if (event.key === c.stateKey) safely(() => c.syncState())()
+    if (event.key !== null && c.stateKeys.includes(event.key)) safely(() => c.syncState())()
   })
   window.addEventListener("online", safely(() => {
     c.flush()
@@ -188,6 +199,7 @@ export const HintDot = {
         return
       }
       const collectFps = options.collectFps !== false
+      manualFrames = options.collectFps === "manual"
       const reportLevel = options.reportLevel ?? "warnings"
       const tabId = uuidV7(Date.now(), random)
       const prefix = `hintdot.${keyHash(options.apiKey)}.`
@@ -220,7 +232,7 @@ export const HintDot = {
       started.start()
       client = started
       if (document.visibilityState === "hidden") void started.onPause(true)
-      wire(started, collectFps)
+      wire(started, collectFps && !manualFrames)
       hookErrors(started)
       hookConsole(started, reportLevel)
       void liveTabs(`${prefix}tab.`, tabId).then((alive) => started.recover(alive))
@@ -272,6 +284,25 @@ export const HintDot = {
    */
   setOptOut(optedOut: boolean): void {
     call((c) => c.setOptOut(optedOut === true))
+  },
+
+  /**
+   * One frame the game drew, with `collectFps: "manual"`: call it once per frame, from the game's loop (in
+   * Phaser `game.events.on("poststep", () => HintDot.frame())`). Ignored with one warning otherwise, so frames
+   * are never counted twice.
+   */
+  frame(): void {
+    if (!client) return
+    if (!manualFrames) {
+      if (!frameWarned) log.warn('HintDot.frame is for collectFps: "manual": the SDK counts the frames itself, the call is ignored.')
+      frameWarned = true
+      return
+    }
+    try {
+      client.frame()
+    } catch (e) {
+      log.warn(`Internal error: ${String(e)}`)
+    }
   },
 
   /** Marks a load the game blocks on: `true` before, `false` after. Its seconds stay out of the frame rate. */

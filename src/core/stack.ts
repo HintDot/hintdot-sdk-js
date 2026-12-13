@@ -11,6 +11,15 @@ import type { StackFrame } from "./errors"
 /** The most frames read from one stack. */
 export const MAX_FRAMES = 50
 
+/**
+ * The longest line of a message or stack that is read, and the most of a stack. The patterns below try every
+ * "/" of a line as an address's start, so a line without spaces (a data URL, a long path) takes time growing
+ * as the square of its length: 64 KB took seconds, before the filter of repeats could drop it. A frame is far
+ * shorter, and the server keeps 256 characters of a message and 16 KB of a stack.
+ */
+export const MAX_LINE = 1024
+const MAX_STACK = 64 * 1024
+
 const EXTENSION = /^(?:chrome|moz|safari|safari-web|ms-browser)-extension:/i
 // V8: "    at fn (https://site/app.js:1:2)" or "    at https://site/app.js:1:2".
 const V8_FRAME = /^\s*at (?:(.+?) \()?(.+?):(\d+):(\d+)\)?\s*$/
@@ -26,6 +35,9 @@ const QUERY = /([a-z][a-z0-9+.-]*:\/\/[^\s?#]*|(?:^|[\s([{'"`<=,@])(?:[^\s?#'"`(
 // and no space. A line matching a frame's shape with anything else is text.
 const FRAME_ADDRESS = /^(?:[a-z][a-z0-9+.-]*:|\.{0,2}\/)\S*$/i
 const RELATIVE = /^\.{0,2}\//
+// V8's name of an anonymous function: "<anonymous>", "new <anonymous>", or the object it was called on before it
+// ("HTMLButtonElement.<anonymous>"). The same for every such function of that object, so it names none.
+const ANONYMOUS = /(?:^|[\s.])<anonymous>$/
 const ADDRESS = /^([a-z][a-z0-9+.-]*:\/\/)(?:[^/?#]*@)?([^/?#@\\\s]+)(\/[^?#]*)?(?:\?([^#]*))?(?:#|$)/i
 
 /** A stack read for sending: its text without queries and its frames, crash site first. */
@@ -45,6 +57,7 @@ export function noQuery(text: string): string {
  * or a subdomain, and not a browser extension's.
  */
 export function parseStack(stack: string, type: string, message: string, pageUrl: string): ParsedStack {
+  stack = shortLines(stack).slice(0, MAX_STACK)
   const header = headerLength(stack, type, message)
   const lines = stack.slice(header).split("\n")
   const format = lines.some((line) => V8_FRAME.test(line)) ? V8_FRAME : GECKO_FRAME
@@ -56,6 +69,12 @@ export function parseStack(stack: string, type: string, message: string, pageUrl
     if (match && FRAME_ADDRESS.test(match[2]!)) frames.push(frameOf(match[1], match[2]!, match[3]!, match[4]!, pageUrl))
   }
   return { text: noQuery(stack.slice(0, header)) + body, frames }
+}
+
+/** `text` with every line cut to {@link MAX_LINE}: what may be read for addresses and frames. */
+export function shortLines(text: string): string {
+  if (text.length <= MAX_LINE) return text
+  return text.split("\n").map((line) => (line.length > MAX_LINE ? line.slice(0, MAX_LINE) : line)).join("\n")
 }
 
 /** One frame for a script address and position without a stack, as an `ErrorEvent` gives them. */
@@ -98,7 +117,7 @@ function frameOf(name: string | undefined, address: string, line: string, column
   const parts = ADDRESS.exec(clean)
   const host = parts && /^https?:/i.test(parts[1]!) ? parts[2]!.replace(/:\d+$/, "").toLowerCase() : null
   return {
-    function: name || "",
+    function: name && !ANONYMOUS.test(name) ? name : "",
     module: clean,
     file: clean.slice(clean.lastIndexOf("/") + 1),
     line: Number(line),

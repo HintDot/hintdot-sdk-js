@@ -47,6 +47,8 @@ export class FakeTransport implements Transport {
   readonly requests: { url: string; body: Record<string, unknown> }[] = []
   answers: HttpResult[] = []
   fallback: HttpResult = { status: 202 }
+  /* Absent unless a test gives it one: see withBeacon. */
+  beacon?: (url: string, body: string) => boolean
   /* When set, a request waits for the test to call release(). */
   hold = false
   private waiting: (() => void)[] = []
@@ -71,6 +73,19 @@ export class FakeTransport implements Transport {
   names(): string[] {
     return this.events().map((event) => event.name as string)
   }
+}
+
+/**
+ * Gives `transport` a beacon, as `sendBeacon`: one the browser takes, or with `takes` false one it refuses
+ * (the body is over its limit). Returns the bodies handed to it.
+ */
+export function withBeacon(transport: Transport, takes = true): Record<string, unknown>[] {
+  const bodies: Record<string, unknown>[] = []
+  transport.beacon = (_url: string, body: string) => {
+    bodies.push(JSON.parse(body) as Record<string, unknown>)
+    return takes
+  }
+  return bodies
 }
 
 /** A log that keeps what it is told. */

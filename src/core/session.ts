@@ -14,6 +14,17 @@ export interface SessionSnapshot {
   frameSeconds?: number[]
   /** The game's quality level as last handed in. */
   quality?: string
+  /**
+   * The install id and session number the session was played under, so a recovered end goes with them and not
+   * with the next page's, which has started its own session by then. Absent in a session saved before 0.1.0.
+   */
+  owner?: SessionOwner
+}
+
+/** Whose session it is: an install id (null without one) and the install's session number (0 without one). */
+export interface SessionOwner {
+  installId: string | null
+  sessionNum: number
 }
 
 /** Inactive this long, the session is over (PostHog's inactivity timeout). */

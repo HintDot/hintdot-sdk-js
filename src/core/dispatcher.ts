@@ -1,7 +1,8 @@
-import type { Clock, HttpResult, Log, RandomSource, Transport } from "./host"
+import { BEACON_BYTES, type Clock, type HttpResult, type Log, type RandomSource, type Transport } from "./host"
 import { iso } from "./ids"
-import { EventQueue, type QueuedBatch } from "./queue"
+import { EventQueue, utf8Length, type QueuedBatch } from "./queue"
 import { backoff, decide } from "./sendPolicy"
+import { epochOf } from "./state"
 
 /** Where and how a {@link Dispatcher} sends. */
 export interface DispatcherSettings {
@@ -11,12 +12,12 @@ export interface DispatcherSettings {
   apiKey: string
   /** The SDK and its version, `js/0.1.0`: marks the batch as an SDK's. */
   sdk: string
-  /** True for development builds: the server hides them in reports. */
-  debug: boolean
   /** How often to look for queued batches while nothing else asks for a send, in milliseconds. */
   intervalMs: number
   /** True to tell {@link Log.info} each send's outcome and going offline. */
   verbose: boolean
+  /** Told the app's data epoch (`data_epoch`, epoch milliseconds) each accepted batch's answer names. */
+  dataEpoch?: (epoch: number) => void
 }
 
 /** Where sending stands: the last answer, a running backoff, a stop. */
@@ -134,22 +135,32 @@ export class Dispatcher {
 
   /**
    * One last send at once, without waiting for the interval or another tab: the page is going away. Where the
-   * transport has a beacon the newest batches (the session's end) are handed to the browser, which sends them
-   * after the page is gone,
-   * and stays queued: no answer comes, so the next visit sends it again and the server drops the repeat by
-   * `event_id`. Otherwise a request started now outlives the page. Skipped during a backoff, offline and after
-   * a stop.
+   * transport has a beacon the newest events (the session's end) are handed to the browser, which sends them
+   * after the page is gone, and stay queued: no answer comes, so the next visit sends them again and the server
+   * drops the repeats by `event_id`. A browser that refuses three beacons has its 64 KB taken, which a request
+   * would need too: nothing more is tried, and the next visit sends the queue. Without a beacon a request
+   * started now outlives the page. Skipped during a backoff, offline and after a stop. The beacon goes also while a request is in flight: closing a visible tab hides it first, and the
+   * send that started then (or waits for the lock) holds an older batch, not the session's end.
    */
   async exit(): Promise<void> {
-    if (this.closed || this.inFlight || this.stopped || this.clock.now() < this.backoffUntil || !this.isOnline()) return
+    if (this.closed || this.stopped || this.clock.now() < this.backoffUntil || !this.isOnline()) return
     this.queue.persist()
-    if (this.transport.beacon) {
-      const batch = this.queue.newest(this.maxLines)
-      if (batch && this.transport.beacon(this.settings.url, this.body(batch, this.clock.now()))) {
-        this.info(`Handed ${batch.lines.length} event(s) to the browser to send as the page closes.`)
-        return
+    if (this.transport.beacon && this.transport.canBeacon?.() !== false) {
+      /* A browser that refuses a body (it is over the room left, which it does not tell) may take a smaller one. */
+      let room = this.transport.beaconRoom?.() ?? BEACON_BYTES
+      for (let tries = 0; tries < 3; tries++, room = Math.floor(room / 4)) {
+        const now = this.clock.now()
+        const lines = this.queue.newest(this.maxLines, room - utf8Length(this.body({ keys: [], lines: [] }, now)))
+        if (lines.length === 0) break
+        if (this.transport.beacon(this.settings.url, this.body({ keys: [], lines }, now))) {
+          this.info(`Handed ${lines.length} event(s) to the browser to send as the page closes.`)
+          return
+        }
       }
+      this.info("The browser took no beacon: the queue goes with the next visit.")
+      return
     }
+    if (this.inFlight) return
     this.inFlight = true
     try {
       await this.attempt()
@@ -192,11 +203,16 @@ export class Dispatcher {
     this.lastAnswerAt = now
     switch (decision.action) {
       case "delete":
+      {
         this.info(`Sent ${count} event(s): HTTP ${result.status}.`)
-        this.logRefused(batch, result.body)
+        const data = answerData(result.body)
+        this.logRefused(batch, data)
         this.queue.delete(batch)
         this.maxLines = EventQueue.maxEventsPerBatch
+        const epoch = epochOf(data?.data_epoch)
+        if (epoch !== null) this.settings.dataEpoch?.(epoch)
         break
+      }
       case "drop":
         this.log.warn(`The server rejected a batch of ${count} event(s) with HTTP ${result.status}: it was dropped.`)
         this.queue.delete(batch)
@@ -240,14 +256,8 @@ export class Dispatcher {
    * The events the server stored the batch without, named in its answer as refused: [{index, reason, field}].
    * One warning each, so a rule the device does not check still shows in the console. Another shape is ignored.
    */
-  private logRefused(batch: QueuedBatch, body: string | undefined): void {
-    if (!body) return
-    let refused: unknown
-    try {
-      refused = (JSON.parse(body) as { data?: { refused?: unknown } })?.data?.refused
-    } catch {
-      return
-    }
+  private logRefused(batch: QueuedBatch, data: Record<string, unknown> | null): void {
+    const refused = data?.refused
     if (!Array.isArray(refused)) return
     for (const entry of refused) {
       if (!entry || typeof entry !== "object") continue
@@ -260,12 +270,23 @@ export class Dispatcher {
 
   private body(batch: QueuedBatch, now: number): string {
     const head = `{"api_key":${JSON.stringify(this.settings.apiKey)},"sent_at":${JSON.stringify(iso(now))},`
-      + `"sdk":${JSON.stringify(this.settings.sdk)},"debug":${this.settings.debug ? "true" : "false"},"events":[`
+      + `"sdk":${JSON.stringify(this.settings.sdk)},"events":[`
     return `${head}${batch.lines.join(",")}]}`
   }
 
   private info(message: string): void {
     if (this.settings.verbose) this.log.info(message)
+  }
+}
+
+/* The answer's data object, or null when the body is not JSON of the server's envelope. */
+function answerData(body: string | undefined): Record<string, unknown> | null {
+  if (!body) return null
+  try {
+    const data = (JSON.parse(body) as { data?: unknown } | null)?.data
+    return data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null
+  } catch {
+    return null
   }
 }
 

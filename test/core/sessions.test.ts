@@ -20,6 +20,33 @@ describe("sessions", () => {
     expect(end.props).toMatchObject({ duration_ms: 7 * MINUTE, engaged_ms: 2 * MINUTE, reason: "quit" })
   })
 
+  /* Scenario S10. */
+  it("a device property known only after session_start goes on session_end", async () => {
+    const r = rig({}, { start: false })
+    let device: Record<string, unknown> = { cpu_cores: 8 }
+    r.host.deviceProps = () => ({ ...device })
+    r.client.start()
+    device = { cpu_cores: 8, os_version: "Windows 11" }
+    r.client.quit()
+    await sendNow(r.client)
+
+    const start = r.transport.events().find((e) => e.name === "session_start")!
+    const end = r.transport.events().find((e) => e.name === "session_end")!
+    expect(start.props).not.toHaveProperty("os_version")
+    expect(end.props).toMatchObject({ os_version: "Windows 11", reason: "quit" })
+    expect(end.props, "what session_start had is not repeated").not.toHaveProperty("cpu_cores")
+  })
+
+  /* Scenario S10. */
+  it("session_end carries no device property when session_start had them all", async () => {
+    const r = rig()
+    r.client.quit()
+    await sendNow(r.client)
+
+    const end = r.transport.events().find((e) => e.name === "session_end")!
+    expect(Object.keys(end.props as object).sort()).toEqual(["duration_ms", "engaged_ms", "reason"])
+  })
+
   /* Scenario S2. */
   it("30 minutes hidden end the session, coming back starts a new one", async () => {
     const r = rig()

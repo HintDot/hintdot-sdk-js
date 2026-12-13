@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { frameAt, noQuery, onlyExtensions, parseStack } from "../../src/core/stack"
+import chromium from "./stacks/chromium.json"
+import webkit from "./stacks/webkit.json"
 
 /* The cases of HintDot's web tracker, whose reading of a stack this is a copy of. */
 
@@ -23,6 +25,17 @@ describe("reading a stack", () => {
       { function: "", module: "https://cdn.vendor.example/widget.js", file: "widget.js", line: 2, column: 88, in_app: false },
       { function: "Object.run", module: "chrome-extension://abcdef/content.js", file: "content.js", line: 9, column: 3, in_app: false },
     ])
+  })
+
+  /*
+   * Scenario E1. V8 names an anonymous function by the object it was called on ("HTMLButtonElement.<anonymous>"):
+   * the same name for every click handler, which would group unrelated errors as one.
+   */
+  it("leaves an anonymous V8 function's name empty, whatever object it was called on", () => {
+    const parsed = parseStack(chromeStack("TypeError", "boom", `HTMLButtonElement.<anonymous> (${SITE}/main.js:36:13)`,
+      `<anonymous> (${SITE}/main.js:40:2)`, `async Promise.all (index 0)`, `new <anonymous> (${SITE}/main.js:50:1)`,
+      `Game.update (${SITE}/main.js:60:5)`), "TypeError", "boom", PAGE)
+    expect(parsed.frames.map((f) => f.function)).toEqual(["", "", "", "Game.update"])
   })
 
   /* Scenario E1. */
@@ -99,4 +112,61 @@ describe("reading a stack", () => {
     expect(onlyExtensions([frameAt("moz-extension://a/b.js", 1, 1, PAGE)])).toBe(true)
     expect(onlyExtensions([frame])).toBe(false)
   })
+})
+
+/*
+ * Real stacks, captured by scripts/capture-stacks.mjs from test/core/stacks/game.js in Playwright's browsers: the
+ * file as written and minified. Firefox does not start on the machine they were captured on, so it has none yet.
+ */
+describe("reading the stacks real browsers throw", () => {
+  type Case = { type: string; message: string; stack: string }
+  type Capture = { browser: string; page: string; cases: Record<string, Record<string, Case>> }
+  const captures = [chromium, webkit] as Capture[]
+
+  /* The function of the first frame, as each engine names it. Empty: an anonymous function. */
+  const crashSite: Record<string, Record<string, string>> = {
+    chromium: { method: "Player.jump", handler: "", callback: "", async: "loadLevel", constructor: "new Enemy", eval: "evalCase" },
+    webkit: { method: "jump", handler: "", callback: "", async: "loadLevel", constructor: "Enemy", eval: "evalCase" },
+  }
+  /* The line of game.js the error is thrown on, or for eval the line that called it. */
+  const lines: Record<string, number> = { method: 11, handler: 24, callback: 36, async: 45, constructor: 55, eval: 67 }
+
+  for (const capture of captures) {
+    const parsed = (file: string, name: string) => {
+      const c = capture.cases[file]![name]!
+      return parseStack(c.stack, c.type, c.message, capture.page)
+    }
+
+    /* Scenario E1. */
+    it(`${capture.browser}: every frame is the game's script or its page, crash site first`, () => {
+      for (const [name, fn] of Object.entries(crashSite[capture.browser]!)) {
+        const frames = parsed("game.js", name).frames
+        expect(frames[0], name).toMatchObject({ function: fn, file: "game.js", line: lines[name], in_app: true })
+        expect(frames.every((f) => f.in_app && ["game.js", "index.html"].includes(f.file ?? "")), name).toBe(true)
+        expect(frames.every((f) => (f.line ?? 0) > 0 && (f.column ?? 0) > 0), name).toBe(true)
+      }
+    })
+
+    /* Scenario E1. Native frames ("forEach@[native code]", "at Array.forEach (<anonymous>)") and eval's own are no frames. */
+    it(`${capture.browser}: native code and code made by eval give no frame, the text keeps them`, () => {
+      const callback = parsed("game.js", "callback")
+      expect(callback.frames.map((f) => f.function)).toEqual(["", "callback", ""])
+      expect(callback.text).toContain("forEach")
+      expect(parsed("game.js", "eval").frames.map((f) => f.function)[0]).toBe("evalCase")
+    })
+
+    /* Scenario E1. A minified game is one line: frames differ by column, and the names are the minifier's. */
+    it(`${capture.browser}: a minified script is read as the same frames on line 1`, () => {
+      for (const name of Object.keys(lines)) {
+        const readable = parsed("game.js", name).frames
+        const minified = parsed("game.min.js", name).frames
+        expect(minified.map((f) => f.file === "index.html" ? f.file : `${f.file}:${f.line}`), name)
+          .toEqual(readable.map((f) => f.file === "index.html" ? f.file : "game.min.js:1"))
+        expect(minified.every((f) => f.in_app), name).toBe(true)
+      }
+      /* A method keeps its name, a function gets the minifier's. */
+      expect(parsed("game.min.js", "method").frames.map((f) => f.function).slice(0, 2))
+        .toEqual([crashSite[capture.browser]!.method!.replace("Player", "e"), "c"])
+    })
+  }
 })
