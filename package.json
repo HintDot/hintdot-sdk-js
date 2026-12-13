@@ -1,6 +1,6 @@
 {
   "name": "hintdot-sdk-js",
-  "version": "0.1.0-dev",
+  "version": "0.1.0-rc.1",
   "description": "HintDot for browser games: sessions, levels, frame rate and errors, queued in the browser and sent in batches.",
   "license": "MIT",
   "private": true,
