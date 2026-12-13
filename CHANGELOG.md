@@ -15,6 +15,7 @@ First version.
 * **Frame rate** on `session_end`, with `setLoading` and `setQuality`. The browser's animation frames by default,
   or the game's own with `collectFps: "manual"` and `HintDot.frame()`.
 * **Device** on `session_start`: cores, memory, graphics card, screen, language, device type, and the OS
-  version from client hints in Chromium browsers (Windows 11 apart from 10).
+  version from client hints in Chromium browsers (Windows 11 apart from 10). The screen is in physical pixels
+  and stays 1920x1080 under Windows scaling or a page zoom, not one pixel off.
 * **Errors** from uncaught errors, unhandled rejections and the console, with parsed frames.
 * **Tabs.** Each tab plays its own session, one sends at a time, and a consent answer reaches every tab.

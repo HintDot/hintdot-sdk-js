@@ -6,6 +6,7 @@
 
 import { gpuName } from "./gpu-name"
 import { osVersion, requestOsVersion } from "./os-version"
+import { physicalScreen } from "./screen-size"
 
 requestOsVersion()
 
@@ -24,7 +25,7 @@ export function deviceProps(): Record<string, unknown> {
   }
   if (typeof screen === "object" && screen.width > 0 && screen.height > 0) {
     const ratio = typeof devicePixelRatio === "number" && devicePixelRatio > 0 ? devicePixelRatio : 1
-    props.screen = `${Math.round(screen.width * ratio)}x${Math.round(screen.height * ratio)}`
+    props.screen = physicalScreen(screen.width, screen.height, ratio)
   }
   Object.assign(props, graphicsProps())
   const os = osVersion()
