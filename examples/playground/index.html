@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>HintDot playground</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; margin: 20px; max-width: 900px; }
+    fieldset { margin-bottom: 12px; }
+    input { font: inherit; }
+    button { font: inherit; margin: 2px; }
+    pre { background: #f4f4f4; padding: 8px; max-height: 320px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>HintDot playground</h1>
+  <p>Every call of the SDK on one page, with what it holds and its log. Open it with <code>?key=hd_...&amp;endpoint=...</code>.</p>
+
+  <fieldset>
+    <legend>Start</legend>
+    <label>Mode <select id="mode"><option>full</option><option>anonymous</option></select></label>
+    <label>Report level <select id="level"><option>warnings</option><option>none</option><option>exceptions</option><option>errors</option><option>logs</option></select></label>
+    <button id="init">HintDot.init</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Consent</legend>
+    <button data-call="setConsent(true)">setConsent(true)</button>
+    <button data-call="setConsent(false)">setConsent(false)</button>
+    <button data-call="setOptOut(true)">setOptOut(true)</button>
+    <button data-call="setOptOut(false)">setOptOut(false)</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Events</legend>
+    <input id="name" value="shop_opened" size="16">
+    <input id="props" value='{"item":"sword","price":3}' size="30">
+    <button id="track">track</button>
+    <button data-call='levelStart("1-1")'>levelStart("1-1")</button>
+    <button data-call='levelComplete("1-1", 42)'>levelComplete("1-1", 42)</button>
+    <button data-call='levelFail("1-1", "timeout")'>levelFail("1-1", "timeout")</button>
+    <button data-call='track("bad name")'>track("bad name")</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Errors and console</legend>
+    <button id="throw">throw</button>
+    <button id="reject">reject a promise</button>
+    <button data-call='error(new Error("caught by the game"))'>error(caught)</button>
+    <button id="warn">console.warn</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Frame rate and sending</legend>
+    <button data-call="setLoading(true)">setLoading(true)</button>
+    <button data-call="setLoading(false)">setLoading(false)</button>
+    <button data-call='setQuality("High")'>setQuality("High")</button>
+    <button data-call="flush()">flush()</button>
+  </fieldset>
+
+  <h2>Status</h2>
+  <pre id="status"></pre>
+  <h2>Log</h2>
+  <pre id="log"></pre>
+
+  <script src="hintdot.min.js"></script>
+  <script>
+    const params = new URLSearchParams(location.search)
+    const logView = document.getElementById("log")
+    for (const method of ["warn", "info"]) {
+      const original = console[method]
+      console[method] = (...args) => {
+        original(...args)
+        if (String(args[0]).startsWith("[HintDot]")) logView.textContent += args.join(" ") + "\n"
+      }
+    }
+    document.getElementById("init").onclick = () => HintDot.init({
+      apiKey: params.get("key") || "hd_your_key",
+      endpoint: params.get("endpoint") || undefined,
+      mode: document.getElementById("mode").value,
+      reportLevel: document.getElementById("level").value,
+      verboseLog: true,
+      appVersion: "0.0.1",
+    })
+    for (const button of document.querySelectorAll("[data-call]")) {
+      button.onclick = () => new Function("HintDot", `HintDot.${button.dataset.call}`)(HintDot)
+    }
+    document.getElementById("track").onclick = () => {
+      let props
+      try { props = JSON.parse(document.getElementById("props").value || "{}") } catch { props = { raw: document.getElementById("props").value } }
+      HintDot.track(document.getElementById("name").value, props)
+    }
+    document.getElementById("throw").onclick = () => { null.explode() }
+    document.getElementById("reject").onclick = () => { Promise.reject(new Error("rejected in the playground")) }
+    document.getElementById("warn").onclick = () => console.warn("A warning from the game")
+    setInterval(() => {
+      document.getElementById("status").textContent =
+        JSON.stringify({ initialized: HintDot.isInitialized, consent: HintDot.consent, optedOut: HintDot.optedOut, status: HintDot.status() }, null, 2)
+    }, 500)
+  </script>
+</body>
+</html>

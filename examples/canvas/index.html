@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HintDot canvas example</title>
+  <style>
+    body { margin: 0; background: #111; color: #eee; font: 15px system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; }
+    canvas { background: #1d2330; margin-top: 12px; touch-action: none; max-width: 100%; }
+    .bar { display: flex; gap: 8px; margin: 10px; align-items: center; }
+    button { font: inherit; padding: 6px 12px; }
+    #consent { position: fixed; inset: auto 0 0 0; background: #263043; padding: 12px; display: flex; gap: 8px; justify-content: center; align-items: center; }
+    #consent[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <span id="hud">Level 1</span>
+    <button id="restart">Restart level</button>
+    <button id="boom">Throw an error</button>
+  </div>
+  <canvas id="game" width="480" height="320"></canvas>
+  <p>Arrow keys or WASD: reach the green square, avoid the red ones.</p>
+  <div id="consent" hidden>
+    <span>May this game send anonymous play statistics?</span>
+    <button id="yes">Yes</button>
+    <button id="no">No</button>
+  </div>
+
+  <!-- The SDK, shipped in the game's own folder. -->
+  <script src="hintdot.min.js"></script>
+  <script>
+    /*
+     * The key and the service come from the address for this example (?key=hd_...&endpoint=...). A real game
+     * writes its key here.
+     */
+    const params = new URLSearchParams(location.search)
+    HintDot.init({
+      apiKey: params.get("key") || "hd_your_key",
+      endpoint: params.get("endpoint") || undefined,
+      appVersion: "1.0.0",
+      verboseLog: params.has("verbose"),
+    })
+
+    /* The default full mode sends nothing until the player answers. */
+    const consent = document.getElementById("consent")
+    consent.hidden = HintDot.consent !== "unknown"
+    document.getElementById("yes").onclick = () => { HintDot.setConsent(true); consent.hidden = true }
+    document.getElementById("no").onclick = () => { HintDot.setConsent(false); consent.hidden = true }
+
+    const LEVELS = [
+      { goal: [420, 260], walls: [[200, 0, 30, 220]] },
+      { goal: [420, 40], walls: [[120, 80, 30, 240], [300, 0, 30, 220]] },
+      { goal: [40, 260], walls: [[0, 200, 380, 30], [100, 60, 380, 30]] },
+    ]
+    const canvas = document.getElementById("game")
+    const ctx = canvas.getContext("2d")
+    const keys = new Set()
+    let level = 0
+    let player
+    let startedAt
+
+    function startLevel(index) {
+      level = index
+      player = { x: 20, y: 20 }
+      startedAt = performance.now()
+      document.getElementById("hud").textContent = `Level ${level + 1}`
+      HintDot.levelStart(level + 1)
+    }
+
+    function hits(x, y, [wx, wy, ww, wh]) {
+      return x + 16 > wx && x < wx + ww && y + 16 > wy && y < wy + wh
+    }
+
+    function update() {
+      const speed = 3
+      if (keys.has("ArrowLeft") || keys.has("a")) player.x -= speed
+      if (keys.has("ArrowRight") || keys.has("d")) player.x += speed
+      if (keys.has("ArrowUp") || keys.has("w")) player.y -= speed
+      if (keys.has("ArrowDown") || keys.has("s")) player.y += speed
+      player.x = Math.max(0, Math.min(canvas.width - 16, player.x))
+      player.y = Math.max(0, Math.min(canvas.height - 16, player.y))
+      const current = LEVELS[level]
+      if (current.walls.some((wall) => hits(player.x, player.y, wall))) {
+        HintDot.levelFail(level + 1, "wall")
+        startLevel(level)
+        return
+      }
+      const [gx, gy] = current.goal
+      if (hits(player.x, player.y, [gx, gy, 24, 24])) {
+        HintDot.levelComplete(level + 1, Math.round(performance.now() - startedAt) / 1000)
+        if (level + 1 < LEVELS.length) startLevel(level + 1)
+        else {
+          HintDot.track("game_finished")
+          startLevel(0)
+        }
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      const current = LEVELS[level]
+      ctx.fillStyle = "#d9534f"
+      for (const [x, y, w, h] of current.walls) ctx.fillRect(x, y, w, h)
+      ctx.fillStyle = "#5cb85c"
+      ctx.fillRect(current.goal[0], current.goal[1], 24, 24)
+      ctx.fillStyle = "#f0ad4e"
+      ctx.fillRect(player.x, player.y, 16, 16)
+    }
+
+    function loop() {
+      update()
+      draw()
+      requestAnimationFrame(loop)
+    }
+
+    addEventListener("keydown", (e) => keys.add(e.key))
+    addEventListener("keyup", (e) => keys.delete(e.key))
+    document.getElementById("restart").onclick = () => startLevel(level)
+    document.getElementById("boom").onclick = () => {
+      /* An uncaught error in the game's own code: reported with its stack. */
+      const enemy = undefined
+      enemy.takeDamage(10)
+    }
+    startLevel(0)
+    loop()
+  </script>
+</body>
+</html>

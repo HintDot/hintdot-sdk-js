@@ -1,0 +1,33 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { fetchTransport, retryAfterMs } from "../../src/browser/transport"
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe("the fetch transport", () => {
+  /* Scenario N9. */
+  it("gives back the status, Retry-After and body, and status 0 instead of throwing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 429, text: async () => "slow down", headers: { get: () => "120" } })))
+    expect(await fetchTransport.post("https://x.test", "{}")).toEqual({ status: 429, retryAfterMs: 120_000, body: "slow down" })
+
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new TypeError("Failed to fetch")
+    }))
+    expect(await fetchTransport.post("https://x.test", "{}")).toEqual({ status: 0 })
+  })
+
+  it("reads Retry-After as seconds or a date", () => {
+    expect(retryAfterMs("30")).toBe(30_000)
+    expect(retryAfterMs("Wed, 09 Dec 2026 12:01:00 GMT", Date.UTC(2026, 11, 9, 12, 0, 0))).toBe(60_000)
+    expect(retryAfterMs("soon")).toBeUndefined()
+    expect(retryAfterMs(null)).toBeUndefined()
+  })
+
+  /* The browser's 64 KB for requests that outlive the page is shared: a larger body goes without keepalive. */
+  it("sends a body past the keepalive budget without keepalive", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ status: 202, text: async () => "", headers: { get: () => null } }))
+    vi.stubGlobal("fetch", fetchMock)
+    await fetchTransport.post("https://x.test", "x".repeat(1000))
+    await fetchTransport.post("https://x.test", "x".repeat(70 * 1024))
+    expect(fetchMock.mock.calls.map(([, init]) => init.keepalive)).toEqual([true, false])
+  })
+})
