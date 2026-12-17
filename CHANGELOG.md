@@ -1,3 +1,12 @@
+## Unreleased
+
+* **Nothing before the player answers:** full mode no longer keeps events in memory until the consent answer. They
+  are dropped, and a "yes" starts the install's first session at that moment, with `session_start` and
+  `first_launch`. A "yes" in another tab starts a session in this one too. `status()` has no `held` count.
+* **The canvas example asks first:** its game starts after the consent answer.
+* **A hidden tab stays hidden:** a tab hidden before the consent answer starts its session inactive when the yes
+  comes from another tab, so it sends no heartbeat as played.
+
 ## 0.1.0-rc.1
 
 First version.

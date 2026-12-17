@@ -48,16 +48,17 @@ describe("levels", () => {
   })
 
   /* Scenario L2. */
-  it("the counts survive a reload, wait for the yes in full mode and go with a no", async () => {
+  it("the counts survive a reload, start at the yes in full mode and go with a no", async () => {
     const r = rig({ mode: "full" })
     r.client.track("level_start", { level: 1 })
     r.client.setConsent(true)
+    r.client.track("level_start", { level: 1 })
     r.client.quit()
     await new Promise((resolve) => setTimeout(resolve, 0))
     const next = r.reopen()
     next.track("level_start", { level: 1 })
     await sendNow(next)
-    expect(levelProps(r.transport.events()).map((l) => l[1])).toEqual([1, 2])
+    expect(levelProps(r.transport.events()).map((l) => l[1]), "the start before the answer was dropped, not counted").toEqual([1, 2])
 
     next.setConsent(false)
     next.setConsent(true)

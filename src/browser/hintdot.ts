@@ -42,7 +42,7 @@ export interface HintDotOptions {
   debug?: boolean
   /** What faults and console lines are sent. Default `warnings`: errors, `console.error` and `console.warn`. */
   reportLevel?: HintDotReportLevel
-  /** True to log every event queued, held or dropped and every send to the console. Default false. */
+  /** True to log every event queued or dropped and every send to the console. Default false. */
   verboseLog?: boolean
   /**
    * Whether the frame rate is measured and sent on `session_end`. Default `true`: the SDK counts the browser's
@@ -271,8 +271,8 @@ export const HintDot = {
 
   /**
    * Records the player's answer to the game's consent dialog, kept by later visits and the game's other tabs.
-   * In full mode `true` starts sending, with what was held since the page opened. `false` deletes what was
-   * collected and stops collecting.
+   * In full mode `true` starts collecting from that moment: nothing from before the answer is sent. `false`
+   * deletes what was collected and stops collecting.
    */
   setConsent(granted: boolean): void {
     call((c) => c.setConsent(granted === true))
@@ -324,7 +324,7 @@ export const HintDot = {
   },
 
   /**
-   * What is queued and held and how sending goes, for a debug overlay. Reads the browser's storage: a few times
+   * What is queued and how sending goes, for a debug overlay. Reads the browser's storage: a few times
    * a second at most. Null before init.
    */
   status(): HintDotStatus | null {

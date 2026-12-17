@@ -196,7 +196,7 @@ describe("sending", () => {
   })
 
   /* Scenario D2. */
-  it("the status tells the queued and held events, the last answer and the next try", async () => {
+  it("the status tells the queued events, the last answer and the next try", async () => {
     const r = rig()
     r.client.track("e")
     expect(r.client.status().queued).toBe(2)

@@ -1,23 +1,25 @@
 import { describe, expect, it } from "vitest"
-import { MAX_HELD } from "../../src/core/client"
 import { rig, sendNow } from "./fakes"
 
 describe("consent", () => {
   /* Scenario C1. */
-  it("full mode holds the events in memory until the yes, then sends them in the same session under the new id", async () => {
+  it("full mode collects nothing before the yes, and the yes starts the session under the new id", async () => {
     const r = rig({ mode: "full" })
     r.client.track("menu_opened")
     await sendNow(r.client)
 
     expect(r.transport.requests, "nothing sent before the answer").toEqual([])
     expect([...r.store.values.keys()], "nothing stored, not even the state").toEqual([])
-    expect(r.client.status().held).toBe(2)
+    expect(r.client.status().queued).toBe(0)
 
+    const yes = r.clock.time
     r.client.setConsent(true)
+    r.client.track("level_start", { level: "1" })
     await sendNow(r.client)
 
     const events = r.transport.events()
-    expect(events.map((e) => e.name)).toEqual(["session_start", "menu_opened", "first_launch"])
+    expect(events.map((e) => e.name), "nothing from before the answer").toEqual(["session_start", "first_launch", "level_start"])
+    expect(events[0]!.client_timestamp, "the session starts at the yes").toBe(new Date(yes).toISOString())
     const installId = events[0]!.install_id
     expect(typeof installId).toBe("string")
     expect(events.every((e) => e.install_id === installId && e.session_id === events[0]!.session_id)).toBe(true)
@@ -60,14 +62,14 @@ describe("consent", () => {
   })
 
   /* Scenario C3. */
-  it("a no before any yes drops the held events and sends nothing", async () => {
+  it("a no before any yes sends nothing", async () => {
     const r = rig({ mode: "full" })
     r.client.track("menu_opened")
     r.client.setConsent(false)
     await sendNow(r.client)
 
     expect(r.transport.requests).toEqual([])
-    expect(r.client.status().held).toBe(0)
+    expect(r.client.status().queued).toBe(0)
   })
 
   /* Scenario C4. */
@@ -117,7 +119,7 @@ describe("consent", () => {
     next.track("back")
     await sendNow(next)
     expect(r.transport.requests, "full mode waits for an answer again").toEqual([])
-    expect(next.status().held).toBe(2)
+    expect(next.status().queued).toBe(0)
 
     const third = r.reopen()
     expect(third.optedOut, "the opt-in is kept").toBe(false)
@@ -172,18 +174,5 @@ describe("consent", () => {
     expect(next.consent).toBe("unknown")
     await sendNow(next)
     expect(r.transport.requests).toEqual([])
-  })
-
-  /* Scenario C10. */
-  it("holds at most MAX_HELD events with one warning, but every session start and end", () => {
-    const r = rig({ mode: "full" })
-    for (let i = 0; i < MAX_HELD + 10; i++) r.client.track("tick")
-    expect(r.log.warnings.filter((w) => w.includes("held"))).toHaveLength(1)
-    expect(r.client.status().held).toBe(MAX_HELD)
-
-    r.clock.advance(31 * 60_000)
-    r.client.track("after_a_break")
-    const held = r.client.status().held
-    expect(held, "the old session's end and the new one's start are held past the cap").toBe(MAX_HELD + 2)
   })
 })

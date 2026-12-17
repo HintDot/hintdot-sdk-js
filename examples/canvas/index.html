@@ -46,11 +46,19 @@
       verboseLog: params.has("verbose"),
     })
 
-    /* The default full mode sends nothing until the player answers. */
+    /*
+     * The default full mode collects nothing until the player answers, so the game asks first and starts after
+     * the answer. What the player does before it is not sent.
+     */
     const consent = document.getElementById("consent")
     consent.hidden = HintDot.consent !== "unknown"
-    document.getElementById("yes").onclick = () => { HintDot.setConsent(true); consent.hidden = true }
-    document.getElementById("no").onclick = () => { HintDot.setConsent(false); consent.hidden = true }
+    function answer(granted) {
+      HintDot.setConsent(granted)
+      consent.hidden = true
+      play()
+    }
+    document.getElementById("yes").onclick = () => answer(true)
+    document.getElementById("no").onclick = () => answer(false)
 
     /*
      * Each level is harder than the one before: walls, enemies walking from `from` to `to` and back in `ms`
@@ -172,8 +180,11 @@
       const enemy = undefined
       enemy.takeDamage(10)
     }
-    startLevel(0)
-    requestAnimationFrame(loop)
+    function play() {
+      startLevel(0)
+      requestAnimationFrame(loop)
+    }
+    if (consent.hidden) play()
   </script>
   <script type="module">
     import { showErrorToasts } from "../shared/error-toast.js"
