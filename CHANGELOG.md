@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.0-rc.2
 
 * **Events go to `/v1/events`**, not `/api/v1/events`. The endpoint stays `https://api.hintdot.com`.
 * **Player feedback:** `HintDot.sendFeedback(text, "bug", props, attachDetails)` sends a message the player wrote in
