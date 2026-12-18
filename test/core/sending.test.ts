@@ -106,7 +106,7 @@ describe("sending", () => {
     expect(first!.body.sent_at).not.toBe(second!.body.sent_at)
     expect(second!.body).toMatchObject({ api_key: "hd_test", sdk: "js/0.0.0-test" })
     expect(second!.body).not.toHaveProperty("debug")
-    expect(first!.url).toBe("https://api.example.test/api/v1/events")
+    expect(first!.url).toBe("https://api.example.test/v1/events")
   })
 
   /* Scenario N10. */
@@ -196,7 +196,7 @@ describe("sending", () => {
   })
 
   /* Scenario D2. */
-  it("the status tells the queued and held events, the last answer and the next try", async () => {
+  it("the status tells the queued events, the last answer and the next try", async () => {
     const r = rig()
     r.client.track("e")
     expect(r.client.status().queued).toBe(2)

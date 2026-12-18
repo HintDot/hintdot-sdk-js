@@ -1,3 +1,19 @@
+## 0.1.0-rc.2
+
+* **Events go to `/v1/events`**, not `/api/v1/events`. The endpoint stays `https://api.hintdot.com`.
+* **Player feedback:** `HintDot.sendFeedback(text, "bug", props, attachDetails)` sends a message the player wrote in
+  the game's own form, at once. With consent, or in anonymous mode, it belongs to the session, so the Feedback screen
+  shows what the player did before it. Without consent it is still sent, as the message alone, held in memory and
+  never stored, and a tab that closes before it went hands it to the browser to send. With `attachDetails` it carries
+  the game's last console lines, every absolute path cut to its file name and every URL without its query. At most 5
+  messages a minute.
+* **Nothing before the player answers:** full mode no longer keeps events in memory until the consent answer. They
+  are dropped, and a "yes" starts the install's first session at that moment, with `session_start` and
+  `first_launch`. A "yes" in another tab starts a session in this one too. `status()` has no `held` count.
+* **The canvas example asks first:** its game starts after the consent answer.
+* **A hidden tab stays hidden:** a tab hidden before the consent answer starts its session inactive when the yes
+  comes from another tab, so it sends no heartbeat as played.
+
 ## 0.1.0-rc.1
 
 First version.

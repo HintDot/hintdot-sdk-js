@@ -1,5 +1,6 @@
 import { HintDotClient, LEVEL_COMPLETE, LEVEL_FAIL, LEVEL_START, type HintDotStatus } from "../core/client"
 import type { HintDotMode, HintDotReportLevel } from "../core/config"
+import type { FeedbackCategory } from "../core/feedback"
 import type { Log } from "../core/host"
 import { keyHash, uuidV7 } from "../core/ids"
 import type { HintDotConsent } from "../core/state"
@@ -42,7 +43,7 @@ export interface HintDotOptions {
   debug?: boolean
   /** What faults and console lines are sent. Default `warnings`: errors, `console.error` and `console.warn`. */
   reportLevel?: HintDotReportLevel
-  /** True to log every event queued, held or dropped and every send to the console. Default false. */
+  /** True to log every event queued or dropped and every send to the console. Default false. */
   verboseLog?: boolean
   /**
    * Whether the frame rate is measured and sent on `session_end`. Default `true`: the SDK counts the browser's
@@ -264,6 +265,30 @@ export const HintDot = {
     call((c) => c.track(LEVEL_FAIL, { ...props, level, ...(reason === undefined ? {} : { reason }) }))
   },
 
+  /**
+   * Sends a message the player wrote in the game's own feedback form, at once rather than at the send interval. The SDK draws no form: the game shows its own, with an "Attach technical details" check that is off
+   * until the player ticks it, and the list of what it attaches under it: game version, platform and the last lines
+   * of the console.
+   *
+   * With consent, or in anonymous mode, the message belongs to the player's session like any event, so the Feedback
+   * screen shows what the player did before it. Without consent it is still sent, as the message alone: no install
+   * id, session or device, and the version and platform only when the player attached the details. An empty text is
+   * not sent, one over 4,096 characters is cut, a category other than `"bug"` or `"other"` is left out, and more
+   * than 5 messages a minute are dropped, each with a console warning.
+   *
+   * ```js
+   * HintDot.sendFeedback(form.text, "bug", { level: "1-2" }, form.attachDetails)
+   * ```
+   */
+  sendFeedback(text: string, category?: FeedbackCategory | null, props?: Record<string, unknown> | null,
+    attachDetails?: boolean): void {
+    call((c) => {
+      c.sendFeedback(text, category, props, attachDetails === true)
+      /* Now, not at the next tick: a player often closes the tab right after writing. */
+      void c.tick()
+    })
+  },
+
   /** Reports an error the game caught itself, as an `error` event with its stack. */
   error(error: unknown): void {
     call((c) => reportThrown(c, error, "Error"))
@@ -271,8 +296,8 @@ export const HintDot = {
 
   /**
    * Records the player's answer to the game's consent dialog, kept by later visits and the game's other tabs.
-   * In full mode `true` starts sending, with what was held since the page opened. `false` deletes what was
-   * collected and stops collecting.
+   * In full mode `true` starts collecting from that moment: nothing from before the answer is sent. `false`
+   * deletes what was collected and stops collecting.
    */
   setConsent(granted: boolean): void {
     call((c) => c.setConsent(granted === true))
@@ -324,7 +349,7 @@ export const HintDot = {
   },
 
   /**
-   * What is queued and held and how sending goes, for a debug overlay. Reads the browser's storage: a few times
+   * What is queued and how sending goes, for a debug overlay. Reads the browser's storage: a few times
    * a second at most. Null before init.
    */
   status(): HintDotStatus | null {

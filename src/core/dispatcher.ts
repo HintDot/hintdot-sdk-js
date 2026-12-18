@@ -6,7 +6,7 @@ import { epochOf } from "./state"
 
 /** Where and how a {@link Dispatcher} sends. */
 export interface DispatcherSettings {
-  /** The ingestion URL, `…/api/v1/events`. */
+  /** The ingestion URL, `…/v1/events`. */
   url: string
   /** The app's ingestion key, sent in the body so the browser needs no CORS preflight. */
   apiKey: string
@@ -63,6 +63,13 @@ export class Dispatcher {
   private flushRequested = false
   /* After a 413 on several stored batches: fewer events in the next request. */
   private maxLines = EventQueue.maxEventsPerBatch
+  /* Events held in memory only ({@link hold}), oldest first. Each goes in a request of its own, before the queue. */
+  private readonly held: string[] = []
+  /* The held event a request in flight carries, null without one: a closing page does not hand it again. */
+  private sendingHeld: string | null = null
+
+  /** The most events {@link hold} keeps. A further one drops the oldest. */
+  static readonly maxHeld = 50
 
   constructor(
     private readonly queue: EventQueue,
@@ -93,14 +100,16 @@ export class Dispatcher {
 
   /**
    * Starts an attempt when one is due: the interval has passed or {@link flush} was called, no backoff runs,
-   * no request is in flight, the device is online and no other tab is sending. Writes the buffered events
-   * first, so the newest go too. Resolves when the answer is applied and, when {@link flush} was called
-   * meanwhile, the attempt that follows it. Never rejects.
+   * no request is in flight, the device is online and no other tab is sending. An event held in memory
+   * ({@link hold}) goes first, alone. Else writes the buffered events first, so the newest go too. Resolves when
+   * the answer is applied and, when {@link flush} was called meanwhile, the attempt that follows it. Never rejects.
+   * `heldOnly` sends only what {@link hold} keeps and leaves the queue alone.
    */
-  async tick(): Promise<void> {
+  async tick(heldOnly = false): Promise<void> {
     const now = this.clock.now()
     if (this.closed || this.inFlight || this.stopped || now < this.backoffUntil) return
     if (now < this.nextLook && !this.flushRequested) return
+    if (heldOnly && this.held.length === 0) return
     this.nextLook = now + this.settings.intervalMs
     if (!this.isOnline()) {
       if (!this.offline) {
@@ -111,7 +120,7 @@ export class Dispatcher {
     }
     this.offline = false
     this.flushRequested = false
-    this.queue.persist()
+    if (!heldOnly) this.queue.persist()
     this.inFlight = true
     try {
       const sent = await this.lock(() => this.attempt())
@@ -122,7 +131,21 @@ export class Dispatcher {
       this.inFlight = false
     }
     /* Asked for during the request: a hidden tab may not tick again for a minute. */
-    if (this.flushRequested && !this.closed) await this.tick()
+    if (this.flushRequested && !this.closed) await this.tick(heldOnly)
+  }
+
+  /**
+   * Keeps one event line in memory only, never in the storage, and sends it at the next {@link tick} that may send,
+   * before the queue. A failed send keeps it for the next try while the page lives. Past {@link Dispatcher.maxHeld}
+   * the oldest is dropped with a warning.
+   */
+  hold(json: string): void {
+    if (this.held.length >= Dispatcher.maxHeld) {
+      this.held.shift()
+      this.log.warn(`More than ${Dispatcher.maxHeld} events wait in memory to be sent: the oldest was dropped.`)
+    }
+    this.held.push(json)
+    this.flushRequested = true
   }
 
   /**
@@ -135,19 +158,29 @@ export class Dispatcher {
 
   /**
    * One last send at once, without waiting for the interval or another tab: the page is going away. Where the
-   * transport has a beacon the newest events (the session's end) are handed to the browser, which sends them
-   * after the page is gone, and stay queued: no answer comes, so the next visit sends them again and the server
-   * drops the repeats by `event_id`. A browser that refuses three beacons has its 64 KB taken, which a request
-   * would need too: nothing more is tried, and the next visit sends the queue. Without a beacon a request
-   * started now outlives the page. Skipped during a backoff, offline and after a stop. The beacon goes also while a request is in flight: closing a visible tab hides it first, and the
-   * send that started then (or waits for the lock) holds an older batch, not the session's end.
+   * transport has a beacon the events held in memory ({@link hold}) are handed to the browser first, all in one
+   * body, since the page takes them along: all but the one a request in flight carries, which is not sent twice. That
+   * request outlives the page when it went with `keepalive`, which the transport gives a body only while the 64 KB
+   * have room: a message at its limits can take more after JSON escaping, and is then lost with the page (accepted,
+   * how often is unknown). Then the newest queued events (the session's end), in the room left, which
+   * stay queued: no answer comes, so the next visit sends them again and the server drops the repeats by
+   * `event_id`. A browser that refuses three beacons has its 64 KB taken, which a request would need too: nothing
+   * more is tried, and the next visit sends the queue. Without a beacon a request started now outlives the page.
+   * Skipped during a backoff (a 429 holds here too), offline and after a stop. The beacon goes also while a request
+   * is in flight: closing a visible tab hides it first, and the send that started then (or waits for the lock)
+   * holds an older batch, not the session's end. `heldOnly` hands only the held events and leaves the queue and the
+   * storage alone.
    */
-  async exit(): Promise<void> {
+  async exit(heldOnly = false): Promise<void> {
     if (this.closed || this.stopped || this.clock.now() < this.backoffUntil || !this.isOnline()) return
-    this.queue.persist()
+    if (heldOnly && this.held.length === 0) return
+    if (!heldOnly) this.queue.persist()
     if (this.transport.beacon && this.transport.canBeacon?.() !== false) {
       /* A browser that refuses a body (it is over the room left, which it does not tell) may take a smaller one. */
       let room = this.transport.beaconRoom?.() ?? BEACON_BYTES
+      /* Beacons and keepalive requests share the room: what the held events took is gone. */
+      room -= this.beaconHeld(room)
+      if (heldOnly) return
       for (let tries = 0; tries < 3; tries++, room = Math.floor(room / 4)) {
         const now = this.clock.now()
         const lines = this.queue.newest(this.maxLines, room - utf8Length(this.body({ keys: [], lines: [] }, now)))
@@ -169,12 +202,40 @@ export class Dispatcher {
     }
   }
 
+  /*
+   * Hands the held events but the one on the wire to the browser in one beacon, oldest first, each that fits in
+   * what is left of `room`. Returns the body's bytes, 0 when none went. Three tries, each smaller, as for the queue.
+   */
+  private beaconHeld(room: number): number {
+    const waiting = this.held.filter((line) => line !== this.sendingHeld)
+    for (let tries = 0; waiting.length > 0 && tries < 3; tries++, room = Math.floor(room / 4)) {
+      const now = this.clock.now()
+      let left = room - utf8Length(this.body({ keys: [], lines: [] }, now))
+      const lines: string[] = []
+      for (const line of waiting) {
+        const size = utf8Length(line) + 1
+        /* One too large for the room left must not keep the shorter ones after it, as the queue's newest does. */
+        if (size > left) continue
+        lines.push(line)
+        left -= size
+      }
+      if (lines.length === 0) break
+      const body = this.body({ keys: [], lines }, now)
+      if (this.transport.beacon!(this.settings.url, body)) {
+        this.info(`Handed ${lines.length} event(s) held in memory to the browser to send as the page closes.`)
+        return utf8Length(body)
+      }
+    }
+    if (waiting.length > 0) this.log.warn(`The browser took no beacon: ${waiting.length} event(s) held in memory are lost with the page.`)
+    return 0
+  }
+
   /** Starts no request from now on. A request already on the wire finishes and its answer is applied. */
   close(): void {
     this.closed = true
   }
 
-  /** Forgets the backoff and a pending {@link flush}: the queue was cleared. */
+  /** Forgets the backoff and a pending {@link flush}: the queue was cleared. Events held in memory stay. */
   reset(): void {
     this.failures = 0
     this.backoffUntil = 0
@@ -183,19 +244,34 @@ export class Dispatcher {
   }
 
   private async attempt(): Promise<void> {
-    const batch = this.queue.oldest(this.maxLines)
+    const held = this.held.length > 0
+    /* A held event has no storage key: the answer takes it out of memory. */
+    const batch = held ? { keys: [], lines: [this.held[0]!] } : this.queue.oldest(this.maxLines)
     if (!batch) return
     let result: HttpResult
+    this.sendingHeld = held ? batch.lines[0]! : null
     try {
       result = await this.transport.post(this.settings.url, this.body(batch, this.clock.now()))
     } catch (e) {
       this.log.warn(`Sending failed: ${String(e)}`)
       result = { status: 0 }
+    } finally {
+      this.sendingHeld = null
     }
-    this.onAnswer(batch, result)
+    this.onAnswer(batch, result, held)
   }
 
-  private onAnswer(batch: QueuedBatch, result: HttpResult): void {
+  /* Takes a sent or dropped batch away: a held event from memory, a stored batch from the storage. */
+  private remove(batch: QueuedBatch, held: boolean): void {
+    if (!held) {
+      this.queue.delete(batch)
+      return
+    }
+    const at = this.held.indexOf(batch.lines[0]!)
+    if (at >= 0) this.held.splice(at, 1)
+  }
+
+  private onAnswer(batch: QueuedBatch, result: HttpResult, held: boolean): void {
     const decision = decide(result, this.failures + 1, this.random)
     const now = this.clock.now()
     const count = batch.lines.length
@@ -207,18 +283,18 @@ export class Dispatcher {
         this.info(`Sent ${count} event(s): HTTP ${result.status}.`)
         const data = answerData(result.body)
         this.logRefused(batch, data)
-        this.queue.delete(batch)
-        this.maxLines = EventQueue.maxEventsPerBatch
+        this.remove(batch, held)
+        if (!held) this.maxLines = EventQueue.maxEventsPerBatch
         const epoch = epochOf(data?.data_epoch)
         if (epoch !== null) this.settings.dataEpoch?.(epoch)
         break
       }
       case "drop":
         this.log.warn(`The server rejected a batch of ${count} event(s) with HTTP ${result.status}: it was dropped.`)
-        this.queue.delete(batch)
+        this.remove(batch, held)
         break
       case "split": {
-        const outcome = this.queue.split(batch)
+        const outcome = held ? "single" : this.queue.split(batch)
         if (outcome === "failed") {
           /* The batch stays whole: it is split at a later attempt, after a pause as for a failed send. */
           this.failures++
@@ -230,7 +306,7 @@ export class Dispatcher {
         if (outcome !== "single") this.maxLines = Math.max(1, Math.floor(count / 2))
         if (outcome === "single") {
           this.log.warn("An event is larger than the server accepts (HTTP 413): it was dropped.")
-          this.queue.delete(batch)
+          this.remove(batch, held)
         } else {
           this.info(`A batch of ${count} event(s) is too large (HTTP 413): the halves go next.`)
         }
@@ -246,10 +322,13 @@ export class Dispatcher {
         this.info(`Sending ${count} event(s) failed (${result.status === 0 ? "no answer" : `HTTP ${result.status}`}): next try in ${seconds(decision.delayMs)}.`)
         return
     }
-    /* Answered: the rest of a backlog goes at the next tick, new events at the interval. */
+    /*
+     * Answered: the rest of a backlog goes at the next tick, new events at the interval. A held event took the
+     * attempt a flush asked for, so the queue is looked at next too.
+     */
     this.failures = 0
     this.backoffUntil = 0
-    this.nextLook = this.queue.hasStored() ? 0 : now + this.settings.intervalMs
+    this.nextLook = held || this.held.length > 0 || this.queue.hasStored() ? 0 : now + this.settings.intervalMs
   }
 
   /*

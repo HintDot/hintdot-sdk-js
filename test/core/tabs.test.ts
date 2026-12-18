@@ -279,20 +279,43 @@ describe("tabs of one game", () => {
   })
 
   /* Scenario T5. */
-  it("a yes in one tab sends what the other held, under the same install id", async () => {
+  it("a yes in one tab starts a session in the other too, under the same install id", async () => {
     const r = rig({ mode: "full" })
-    r.client.track("held_here")
+    r.client.track("before_the_answer")
     const other = r.reopen({}, "tab-b")
     other.setConsent(true)
     r.client.syncState()
+    r.client.track("after_the_answer")
     await sendNow(r.client)
     await sendNow(other)
 
     const events = r.transport.events()
     const installIds = new Set(events.map((e) => e.install_id))
     expect(installIds.size).toBe(1)
-    expect(events.map((e) => e.name)).toContain("held_here")
+    expect(events.map((e) => e.name)).not.toContain("before_the_answer")
+    expect(events.map((e) => e.name)).toContain("after_the_answer")
+    expect(new Set(events.filter((e) => e.name === "session_start").map((e) => e.session_id)).size, "a session per tab").toBe(2)
     expect(events.filter((e) => e.name === "first_launch"), "one first_launch for the install").toHaveLength(1)
+  })
+
+  /* Scenario T5: a tab hidden before the answer starts its session hidden. */
+  it("a yes in another tab leaves a hidden tab's session inactive", async () => {
+    const r = rig({ mode: "full" })
+    await r.client.onPause(true)
+    const other = r.reopen({}, "tab-b")
+    other.setConsent(true)
+    r.client.syncState()
+    r.clock.advance(31_000)
+    await r.client.tick()
+    r.client.quit()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await sendNow(other)
+
+    const events = r.transport.events()
+    const otherSession = events.find((e) => e.name === "first_launch")!.session_id
+    const own = events.filter((e) => e.session_id !== otherSession)
+    expect(own.map((e) => e.name), "the hidden tab's own session").toEqual(["session_start", "session_end"])
+    expect((own[1]!.props as { engaged_ms: number }).engaged_ms, "hidden the whole time").toBe(0)
   })
 
   /* Scenario T6. */

@@ -55,6 +55,7 @@ export function reportThrown(client: HintDotClient, thrown: unknown, fallbackTyp
     const { type, message, stack } = describe(thrown, fallbackType, fallbackMessage)
     if (NOISE.test(message)) return
     if (!message && !stack) return
+    client.addLogLine(message ? `${type}: ${message}` : type)
     const fallback = !stack && file ? [frameAt(file, line ?? 0, column ?? 0, location.href)] : []
     client.reportError(type, message, stack, fallback)
   } catch {
@@ -82,19 +83,23 @@ type ConsoleMethod = (...args: unknown[]) => void
 
 /**
  * Reports the console lines the report level takes: `console.error` from `errors`, `console.warn` from
- * `warnings`, `console.log`, `info` and `debug` from `logs`. The game's call goes through first and as it was.
- * The SDK's own lines are written with the original methods and never reported. Returns the function that
- * puts the original methods back.
+ * `warnings`, `console.log`, `info` and `debug` from `logs`. Every line, reported or not, is kept for a player's
+ * message that attaches the log ({@link HintDotClient.addLogLine}). The game's call goes through first and as it
+ * was. The SDK's own lines are written with the original methods and never reported or kept. Returns the function
+ * that puts the original methods back.
  */
 export function hookConsole(client: HintDotClient, level: HintDotReportLevel): () => void {
   const rank = reportRank[level]
-  const wrapped: [keyof Console, ConsoleKind][] = []
-  if (rank >= reportRank.errors) wrapped.push(["error", "error"])
-  if (rank >= reportRank.warnings) wrapped.push(["warn", "warn"])
-  if (rank >= reportRank.logs) wrapped.push(["log", "log"], ["info", "log"], ["debug", "log"])
+  const wrapped: [keyof Console, ConsoleKind, boolean][] = [
+    ["error", "error", rank >= reportRank.errors],
+    ["warn", "warn", rank >= reportRank.warnings],
+    ["log", "log", rank >= reportRank.logs],
+    ["info", "log", rank >= reportRank.logs],
+    ["debug", "log", rank >= reportRank.logs],
+  ]
   const originals: [keyof Console, ConsoleMethod][] = []
   let reporting = false
-  for (const [method, kind] of wrapped) {
+  for (const [method, kind, reported] of wrapped) {
     const original = console[method] as ConsoleMethod | undefined
     if (typeof original !== "function") continue
     originals.push([method, original])
@@ -103,9 +108,12 @@ export function hookConsole(client: HintDotClient, level: HintDotReportLevel): (
       if (reporting) return
       reporting = true
       try {
-        const thrown = args.find((arg) => arg instanceof Error) as Error | undefined
-        const stack = thrown?.stack ?? callerStack()
-        client.reportLog(kind, args.map(text).join(" "), stack)
+        const line = args.map(text).join(" ")
+        client.addLogLine(line)
+        if (reported) {
+          const thrown = args.find((arg) => arg instanceof Error) as Error | undefined
+          client.reportLog(kind, line, thrown?.stack ?? callerStack())
+        }
       } catch {
         /* Analytics never breaks the game. */
       } finally {

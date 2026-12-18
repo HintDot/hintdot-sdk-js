@@ -18,7 +18,7 @@ function toastElement() {
  * Shows a popup on each click of `button`: the error is queued, then sent, or why it is not.
  *
  * @param {HTMLElement} button the button that throws
- * @param {{ consent: string, status(): { queued: number, held: number } | null }} hintdot the SDK's `HintDot`
+ * @param {{ consent: string, status(): { queued: number } | null }} hintdot the SDK's `HintDot`
  */
 export function showErrorToasts(button, hintdot) {
   let toast = null
@@ -31,7 +31,7 @@ export function showErrorToasts(button, hintdot) {
   }
   button.addEventListener("click", () => {
     if (hintdot.consent === "denied") return show("Error thrown, not sent: the player refused consent.", 5000)
-    if (hintdot.consent === "unknown") return show("Error thrown, held until the player answers the consent question.", 5000)
+    if (hintdot.consent === "unknown") return show("Error thrown, not sent: the player has not answered the consent question.", 5000)
     show("Error thrown, sending…")
     const started = Date.now()
     const poll = setInterval(() => {

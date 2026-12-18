@@ -25,7 +25,7 @@ async function handle(request, response) {
   const url = new URL(request.url, "http://localhost")
   cors(response)
   if (request.method === "OPTIONS") return response.writeHead(204).end()
-  if (url.pathname === "/api/v1/events" && request.method === "POST") {
+  if (url.pathname === "/v1/events" && request.method === "POST") {
     let body = ""
     for await (const chunk of request) body += chunk
     const batch = JSON.parse(body)

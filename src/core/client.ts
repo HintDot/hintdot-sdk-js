@@ -2,6 +2,7 @@ import { reportRank, type ClientConfig, type ClientHost } from "./config"
 import { Dispatcher, type SendState } from "./dispatcher"
 import { ErrorFilter, type StackFrame } from "./errors"
 import { eventJson, type HintDotEvent } from "./event"
+import { FeedbackRules, LogTail, admitFeedback, feedbackProps, feedbackText, isCategory, type FeedbackCategory } from "./feedback"
 import { FrameStats, addFrameProps } from "./frames"
 import type { Log } from "./host"
 import { anonymousWeekOf, keyHash, uuidV7 } from "./ids"
@@ -15,8 +16,6 @@ import { StateStore, freshState, type HintDotConsent, type SdkState } from "./st
 export interface HintDotStatus {
   /** Events stored or buffered, waiting to be sent. */
   queued: number
-  /** Events held in memory until the player answers (full mode). Never sent without a yes. */
-  held: number
   /** The last send attempt, a running backoff and a stop. */
   sending: SendState
 }
@@ -25,7 +24,7 @@ export interface HintDotStatus {
 export type ConsoleKind = "error" | "warn" | "log"
 
 /** The ingestion path under the endpoint. */
-export const INGEST_PATH = "/api/v1/events"
+export const INGEST_PATH = "/v1/events"
 /** How often the open session is saved for recovery after a closed tab. */
 export const SAVE_INTERVAL_MS = 10_000
 /** How often queued events are sent in a release build. */
@@ -37,8 +36,6 @@ export const DEBUG_SEND_INTERVAL_MS = 2_000
  * session is still played. The server counts a session silent after 90 seconds with no event.
  */
 export const HEARTBEAT_INTERVAL_MS = 30_000
-/** The most events full mode holds in memory while it waits for the player's answer. */
-export const MAX_HELD = 1000
 /** The most distinct levels the SDK counts. */
 export const MAX_COUNTED_LEVELS = 1000
 
@@ -59,9 +56,9 @@ export const PASSES_PROP = "passes"
  * {@link onFocus}, {@link onPause} and {@link quit} as the page reports them. Calls before {@link start} or
  * after {@link quit} are ignored.
  *
- * Full mode waits for the player's answer: until {@link setConsent} the events are held in memory only, and
- * nothing is stored or sent. `true` sends what was held under a new install id and collects from then on.
- * `false` drops what was held, or the id and its queue after an earlier `true`, and stops collecting.
+ * Full mode collects nothing until the player answers {@link setConsent}: events before the answer are dropped,
+ * nothing is kept in memory, stored or sent. `true` makes a new install id and starts a session with it. `false`
+ * deletes the id and its queue after an earlier `true`, and stops collecting.
  * Anonymous mode collects from {@link start} without an identifier, whatever the answer. {@link setOptOut}
  * with `true` stops all collection in either mode.
  *
@@ -81,8 +78,6 @@ export class HintDotClient {
   private readonly warnings = new ErrorFilter()
   private readonly logs = new ErrorFilter()
   private readonly frameStats = new FrameStats()
-  private held: HintDotEvent[] = []
-  private heldFullWarned = false
   private levelsFullWarned = false
   /* The level of the session's open start, null when its last level event was an outcome or none was sent. */
   private openLevel: string | null = null
@@ -95,6 +90,10 @@ export class HintDotClient {
   private quality: string | null = null
   /* The device keys the open session's session_start carried: null for a session this page did not start. */
   private startDevice: ReadonlySet<string> | null = null
+  private readonly logTail = new LogTail()
+  /* When this page's last messages were sent, for FeedbackRules.maxPerMinute. */
+  private readonly feedbackSent: number[] = []
+  private feedbackLimitWarned = false
 
   /** Throws when the key or the endpoint is empty: the one mistake that is the developer's to fix at once. */
   constructor(
@@ -132,9 +131,9 @@ export class HintDotClient {
     return this.state.optedOut
   }
 
-  /** What is queued and held and how sending goes. Reads the storage: a few times a second at most. */
+  /** What is queued and how sending goes. Reads the storage: a few times a second at most. */
   status(): HintDotStatus {
-    return { queued: this.queue.count(), held: this.held.length, sending: this.dispatcher.state }
+    return { queued: this.queue.count(), sending: this.dispatcher.state }
   }
 
   /** Loads the stored state and, unless nothing is collected, starts a session. Idempotent. */
@@ -179,7 +178,8 @@ export class HintDotClient {
   track(name: string, props?: Record<string, unknown>): void {
     if (!this.open) return
     if (!this.collecting) {
-      this.info(`Dropped "${String(name)}": ${this.state.optedOut ? "the player opted out." : "the player said no."}`)
+      const why = this.state.optedOut ? "the player opted out." : this.waiting ? "the player has not answered yet." : "the player said no."
+      this.info(`Dropped "${String(name)}": ${why}`)
       return
     }
     const check = checkEvent(name, props)
@@ -227,11 +227,91 @@ export class HintDotClient {
   }
 
   /**
+   * Sends a message the player wrote in the game's own form, with the category the player picked. It goes with the
+   * next tick, without waiting for the send interval: a player often leaves right after writing.
+   *
+   * With the player's consent, or in anonymous mode, it is an event of the open session like any other: it carries
+   * the install id or the anonymous id, the session and the next number in it, and waits in the stored queue while
+   * offline. Without consent (full mode before the answer, after a "no", after an opt-out) it is still sent, because
+   * the player asked to send it, but as the message alone: no install id, anonymous id, session or session number,
+   * and nothing else is collected because of it. Such a message is held in memory only, never stored, and a failed
+   * send is tried again while the page lives.
+   *
+   * `attachDetails` is the player's answer to the form's "Attach technical details" check, off unless the player
+   * ticks it. On, the message carries the game's last console lines ({@link addLogLine}), every absolute path cut to
+   * its file name. Without consent it also adds the game's version, platform and engine.
+   *
+   * Checked here, each with a warning: a text that is not a string, empty or blank is not sent, one over 4,096
+   * characters is sent cut, a category other than `bug` or `other` is left out, properties that break the rules are
+   * left out, and more than 5 messages a minute are dropped.
+   */
+  sendFeedback(text: unknown, category?: unknown, props?: unknown, attachDetails = false): void {
+    if (!this.open) return
+    const message = feedbackText(text)
+    if (!message) {
+      this.log.warn("A feedback message without text is not sent.")
+      return
+    }
+    if (message.cut) this.log.warn(`A feedback message is longer than ${FeedbackRules.maxTextLength} characters: it is sent cut.`)
+    let kind: FeedbackCategory | null = null
+    if (isCategory(category)) kind = category ?? null
+    else this.log.warn(`Feedback category '${String(category)}' is not one of 'bug' and 'other': the message is sent without a category.`)
+    const now = this.host.clock.now()
+    if (!admitFeedback(this.feedbackSent, now)) {
+      if (!this.feedbackLimitWarned) this.log.warn(`More than ${FeedbackRules.maxPerMinute} feedback messages in a minute: further ones are dropped.`)
+      this.feedbackLimitWarned = true
+      return
+    }
+    this.feedbackLimitWarned = false
+    const clean = feedbackProps(kind, props)
+    if (clean.problem) this.log.warn(clean.problem)
+    const log = attachDetails ? this.logTail.text() : ""
+    if (this.collecting) {
+      this.wake(now)
+      this.ensureSession(now)
+      const current = this.tracker.current!
+      this.emit(FeedbackRules.eventName, clean.props, now, current.id, this.tracker.nextSeq(), "", [], null,
+        this.owner(), { log, text: message.text })
+    } else {
+      this.dispatcher.hold(eventJson({
+        eventId: uuidV7(now, this.host.random),
+        name: FeedbackRules.eventName,
+        clientTime: now,
+        installId: null,
+        anonId: null,
+        sessionId: null,
+        seq: 0,
+        appVersion: attachDetails ? this.config.appVersion : null,
+        platform: attachDetails ? this.config.platform : null,
+        engine: attachDetails ? this.config.engine : "",
+        engineVersion: attachDetails ? this.config.engineVersion : "",
+        sessionNum: 0,
+        props: clean.props,
+        stack: "",
+        frames: [],
+        log,
+        text: message.text,
+      }))
+      this.info("Holding a feedback message sent without consent.")
+    }
+    this.dispatcher.flush()
+  }
+
+  /**
+   * Keeps one console line in memory for a message that attaches it ({@link sendFeedback}): the last 4,096
+   * characters, every absolute path cut to its file name. Never stored or sent otherwise. The browser layer feeds
+   * every console line, whatever the report level sends as events.
+   */
+  addLogLine(line: string): void {
+    this.logTail.add(line)
+  }
+
+  /**
    * Records the player's answer. It is stored, so later page loads and the game's other tabs keep it. In full
-   * mode `true` gives the install a new id: the events held since the page opened are queued under it, the open
-   * session goes on, and `first_launch` follows. After an earlier `false` it starts a new session as a new
-   * install. `false` drops the held events, or the id with every queued event and the open session after an
-   * earlier `true`, sends nothing (no `session_end`) and stops collecting. In anonymous mode the answer is stored
+   * mode `true` gives the install a new id and starts its first session, with `session_start` and
+   * `first_launch`: nothing from before the answer is sent. After an earlier `false` it is a new install the
+   * same way. `false` deletes the id with every queued event and the open session after an earlier `true`,
+   * sends nothing (no `session_end`) and stops collecting. In anonymous mode the answer is stored
    * and changes nothing sent. Repeating the current answer does nothing, and so does any answer while the
    * player has opted out.
    */
@@ -245,7 +325,7 @@ export class HintDotClient {
       return
     }
     if (!granted) {
-      /* Refused or withdrawn: nothing held or queued leaves the device, and nothing more is collected. */
+      /* Refused or withdrawn: nothing queued leaves the device, and nothing more is collected. */
       this.stopCollecting()
       this.queue.clear()
       this.state = { ...freshState(), consent: "denied", version: this.state.version, build: this.state.build }
@@ -253,7 +333,7 @@ export class HintDotClient {
       this.store.save(this.state)
       return
     }
-    const waited = this.state.consent === "unknown"
+    /* Nothing was collected before the answer or after a "no": the install and its first session start now. */
     this.state.consent = "granted"
     this.state.installId = uuidV7(now, this.host.random)
     this.state.anonId = null
@@ -261,22 +341,12 @@ export class HintDotClient {
     this.state.firstLaunchSent = false
     this.state.sessionCount = 0
     this.store.saveAnswers(this.state)
-    if (!waited) {
-      /* Collecting stopped at the "no": this is a new install from now on. */
-      this.begin(now)
-      return
-    }
-    /* The session goes on: ending it here would read as the player quitting at the dialog. */
-    this.release()
-    this.trackLocked("first_launch", {}, now)
-    this.state.firstLaunchSent = true
-    this.saveSession(now)
-    this.dispatcher.flush()
+    this.begin(now)
   }
 
   /**
    * The player's "do not count me", for a settings or privacy screen rather than the consent dialog: the
-   * objection anonymous mode must allow. `true` deletes the held events, the queue, the install id, the
+   * objection anonymous mode must allow. `true` deletes the queue, the install id, the
    * consent answer and the open session without a `session_end`, and stops all collection, on later loads
    * too. `false` starts again with a new session, as on a first load with no answer. Repeating does nothing.
    */
@@ -291,25 +361,23 @@ export class HintDotClient {
       return
     }
     this.state.optedOut = false
-    /* Saved here: in full mode begin writes nothing until the player answers. */
     this.store.saveAnswers(this.state)
     this.store.save(this.state)
-    this.begin(this.host.clock.now())
+    if (this.collecting) this.begin(this.host.clock.now())
   }
 
   /**
    * Another tab of the game wrote the shared state. An opt-out or a "no" there stops this tab too, without
-   * clearing again. A "yes" there while this tab waits queues this tab's held events under the install id it
-   * made. An opt-in or a "yes" after a "no" there starts a session here. Otherwise the level counts and the
+   * clearing again. A "yes" there, before any answer or after a "no", or an opt-in, starts a session here under
+   * the install id that tab made. Otherwise the level counts and the
    * session count are taken as the larger of the two, except that counts of another data epoch than the stored
    * one give way to the stored: that tab heard of a deletion of the app's data.
    */
   syncState(): void {
     if (!this.open) return
     const stored = this.store.load()
-    const was = this.state
     const wasCollecting = this.collecting
-    const nowCollecting = !stored.optedOut && !(this.config.mode === "full" && stored.consent === "denied")
+    const nowCollecting = !stored.optedOut && !(this.config.mode === "full" && stored.consent !== "granted")
     if (wasCollecting && !nowCollecting) {
       this.stopCollecting()
       this.queue.clear()
@@ -319,13 +387,6 @@ export class HintDotClient {
     if (!wasCollecting && nowCollecting) {
       this.state = stored
       this.begin(this.host.clock.now())
-      return
-    }
-    if (this.config.mode === "full" && was.consent === "unknown" && stored.consent === "granted" && stored.installId) {
-      this.state = stored
-      this.release()
-      this.saveSession(this.host.clock.now())
-      this.dispatcher.flush()
       return
     }
     if (!nowCollecting) {
@@ -353,10 +414,13 @@ export class HintDotClient {
   /**
    * The periodic tick: times the session out after 30 minutes of inactivity, saves it every 10 seconds, sends
    * a `heartbeat` when the active session queued nothing for 30 seconds and the device is online, writes the
-   * buffered events and sends when a send is due. Resolves when a started send is answered.
+   * buffered events and sends when a send is due. While nothing is collected it sends only a message held in
+   * memory ({@link sendFeedback}). Resolves when a started send is answered.
    */
   async tick(): Promise<void> {
-    if (!this.open || !this.collecting) return
+    if (!this.open) return
+    /* Not collecting: only a message held in memory (sendFeedback) may go. */
+    if (!this.collecting) return this.dispatcher.tick(true)
     const now = this.host.clock.now()
     const quietSince = this.tracker.advance(now)
     if (quietSince !== null) this.endSession("timeout", quietSince)
@@ -366,7 +430,7 @@ export class HintDotClient {
       && this.host.isOnline()) {
       this.heartbeat(true, now)
     }
-    if (!this.waiting) this.queue.persist()
+    this.queue.persist()
     await this.dispatcher.tick()
   }
 
@@ -415,7 +479,8 @@ export class HintDotClient {
 
   /**
    * The page is going away: queues `session_end` (`reason: quit`), writes the queue and starts one last send
-   * at once, without waiting for another tab (a request started now outlives the page). Later calls are
+   * at once, without waiting for another tab (a request started now outlives the page). The player's messages
+   * waiting in memory go first, also without consent, when nothing else is written or sent. Later calls are
    * ignored.
    */
   quit(): void {
@@ -426,17 +491,22 @@ export class HintDotClient {
       const quietSince = this.tracker.advance(now)
       this.endSession(quietSince !== null ? "timeout" : "quit", quietSince ?? now)
     }
-    if (!this.waiting) this.queue.persist()
-    if (this.collecting && !this.waiting) void this.dispatcher.exit()
+    if (this.collecting) {
+      this.queue.persist()
+      void this.dispatcher.exit()
+    } else {
+      /* Only the messages the player sent without consent, which live in memory. */
+      void this.dispatcher.exit(true)
+    }
     this.dispatcher.close()
   }
 
-  /* Full mode collects nothing after a "no". */
+  /* Full mode collects nothing before the answer or after a "no". */
   private get collecting(): boolean {
-    return !this.state.optedOut && !(this.config.mode === "full" && this.state.consent === "denied")
+    return !this.state.optedOut && !(this.config.mode === "full" && this.state.consent !== "granted")
   }
 
-  /* Full mode before the answer: events stay in memory, nothing reaches the storage or the network. */
+  /* Full mode before the answer: nothing is kept, stored or sent. */
   private get waiting(): boolean {
     return this.config.mode === "full" && this.state.consent === "unknown"
   }
@@ -445,12 +515,10 @@ export class HintDotClient {
     return this.started && !this.closed
   }
 
-  /* Ends this tab's collecting: no session_end, nothing held. The caller clears the queue and the state. */
+  /* Ends this tab's collecting: no session_end. The caller clears the queue and the state. */
   private stopCollecting(): void {
     const ended = this.tracker.end()
     if (ended) this.store.saveSession(this.host.tabId, null)
-    this.held = []
-    this.heldFullWarned = false
     this.dispatcher.reset()
   }
 
@@ -467,12 +535,22 @@ export class HintDotClient {
   }
 
   private save(): void {
-    if (!this.waiting) this.store.save(this.state)
+    this.store.save(this.state)
   }
 
   private async activity(change: (now: number) => number | null): Promise<void> {
-    if (!this.open || !this.collecting) return
+    if (!this.open) return
     const now = this.host.clock.now()
+    if (!this.collecting) {
+      /* No session to time: only whether the page is in front, for the session a later yes or opt-in opens. */
+      change(now)
+      /* A hidden tab's timers slow to once a minute: a message waiting in memory goes now. */
+      if (!this.tracker.active) {
+        this.dispatcher.flush()
+        await this.dispatcher.tick(true)
+      }
+      return
+    }
     const wasActive = this.tracker.active
     const quietSince = change(now)
     this.frameStats.spoil()
@@ -490,7 +568,7 @@ export class HintDotClient {
     }
     if (leaving) {
       /* A hidden tab runs no frames and its timers slow to once a minute: send now. */
-      if (!this.waiting) this.queue.persist()
+      this.queue.persist()
       this.dispatcher.flush()
       await this.dispatcher.tick()
     }
@@ -510,24 +588,6 @@ export class HintDotClient {
     if (this.config.build) this.state.build = this.config.build
     this.save()
     this.dispatcher.flush()
-  }
-
-  /* Queues the events held before the answer under the install id, one install session per session among them. */
-  private release(): void {
-    this.info(`The player said yes: ${this.held.length} held event(s) queued under the install id.`)
-    let lastSession: string | null = null
-    for (const e of this.held) {
-      if (e.sessionId !== lastSession) {
-        this.state.sessionCount++
-        lastSession = e.sessionId
-      }
-      e.installId = this.state.installId
-      e.anonId = null
-      e.sessionNum = this.state.sessionCount
-      this.queue.append(eventJson(e))
-    }
-    this.held = []
-    this.heldFullWarned = false
   }
 
   /* A game event proves play: a browser that reported a focus loss may never report the return. */
@@ -593,10 +653,11 @@ export class HintDotClient {
   /*
    * The server named the app's data epoch. Another than the kept one means the app's data was deleted there, so
    * the level counts start again, as for a new install. The first one an install learns is only kept: whether a
-   * deletion came before cannot be told.
+   * deletion came before cannot be told. Not collecting, nothing is kept: the answer was to a message sent without
+   * consent, or came after a "no" or an opt-out.
    */
   private onDataEpoch(epoch: number): void {
-    if (this.state.dataEpoch === epoch) return
+    if (!this.collecting || this.state.dataEpoch === epoch) return
     if (this.state.dataEpoch !== null && Object.keys(this.state.levels).length > 0) {
       this.state.levels = {}
       this.levelsFullWarned = false
@@ -700,14 +761,14 @@ export class HintDotClient {
     this.withFrames(ended)
     const props = { ...sessionEndProps(ended, at, reason), ...this.lateDevice() }
     this.emit("session_end", props, at, ended.id, ended.nextSeq)
-    if (!this.waiting) this.store.saveSession(this.host.tabId, null)
+    this.store.saveSession(this.host.tabId, null)
     this.save()
   }
 
   private saveSession(now: number): void {
     const open = this.tracker.current
     if (open) this.withFrames(open)
-    if (!this.waiting) this.store.saveSession(this.host.tabId, open)
+    this.store.saveSession(this.host.tabId, open)
     this.save()
     this.lastSave = now
   }
@@ -724,7 +785,8 @@ export class HintDotClient {
   }
 
   private emit(name: string, props: Props, at: number, sessionId: string, seq: number, stack = "",
-    frames: StackFrame[] = [], dataEpoch: number | null = null, owner: SessionOwner = this.owner()): void {
+    frames: StackFrame[] = [], dataEpoch: number | null = null, owner: SessionOwner = this.owner(),
+    message: { log: string; text: string } | null = null): void {
     const e: HintDotEvent = {
       eventId: uuidV7(this.host.clock.now(), this.host.random),
       name,
@@ -742,26 +804,12 @@ export class HintDotClient {
       stack,
       frames,
       dataEpoch,
+      log: message?.log,
+      text: message?.text ?? null,
     }
     this.lastEmit = this.host.clock.now()
-    if (this.waiting) {
-      this.hold(e)
-      return
-    }
     this.queue.append(eventJson(e))
     this.info(`Queued "${name}".`)
-  }
-
-  private hold(e: HintDotEvent): void {
-    if (!EventQueue.isEssential(e.name) && this.held.length >= MAX_HELD) {
-      if (!this.heldFullWarned) {
-        this.log.warn(`No consent answer yet and ${MAX_HELD} events held: later ones are dropped until the player answers.`)
-        this.heldFullWarned = true
-      }
-      return
-    }
-    this.held.push(e)
-    this.info(`Held "${e.name}" until the player answers.`)
   }
 
   /*
@@ -769,7 +817,7 @@ export class HintDotClient {
    * period of the server's anonymisation salt), never for an older week: a clock set back keeps the current id.
    */
   private anonIdFor(at: number): string | null {
-    if (this.state.installId || this.waiting) return null
+    if (this.state.installId) return null
     const week = anonymousWeekOf(at)
     if (!this.state.anonId || week > (this.state.anonWeek ?? "")) {
       this.state.anonId = uuidV7(this.host.clock.now(), this.host.random)

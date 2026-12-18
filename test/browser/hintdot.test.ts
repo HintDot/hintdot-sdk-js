@@ -102,6 +102,36 @@ describe("HintDot in a page", () => {
     expect(quiet).toHaveBeenCalledWith("Texture missing: hero.png")
   })
 
+  /* Scenario P5: every console line is kept for a message that attaches the log, the SDK's own are not. */
+  it("keeps the game's console lines for a message's attached log", async () => {
+    const original = console.log
+    console.log = vi.fn()
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
+    console.log("Loaded level", 3)
+    HintDot.track("not a valid name")
+    HintDot.sendFeedback("Stuck on level 3", "bug", { level: 3 }, true)
+    await settle()
+    console.log = original
+
+    const message = sent().find((e) => e.name === "feedback") as Sent & { text?: string; log?: string }
+    expect(message.text).toBe("Stuck on level 3")
+    expect(message.props).toEqual({ level: 3, category: "bug" })
+    expect(message.log).toBe("Loaded level 3")
+  })
+
+  /* Scenario P5: an uncaught error is kept for a message's attached log too. */
+  it("keeps an uncaught error for a message's attached log", async () => {
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
+    const error = new TypeError("hp is undefined")
+    error.stack = `TypeError: hp is undefined\n    at Enemy.hit (${location.origin}/game.js:3:9)`
+    window.dispatchEvent(new ErrorEvent("error", { error, message: error.message }))
+    HintDot.sendFeedback("It broke", "bug", null, true)
+    await settle()
+
+    const message = sent().find((e) => e.name === "feedback") as Sent & { log?: string }
+    expect(message.log).toContain("TypeError: hp is undefined")
+  })
+
   /* Scenario E12. */
   it("a console line with a large object reads only as much of it as can be sent", async () => {
     const original = console.warn

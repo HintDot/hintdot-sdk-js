@@ -1,3 +1,4 @@
+import { FeedbackRules } from "./feedback"
 import type { Clock, KeyValueStore, Log, RandomSource } from "./host"
 import { uuidTime, uuidV7 } from "./ids"
 
@@ -62,9 +63,12 @@ export class EventQueue {
     this.prefix = `${storePrefix}q.`
   }
 
-  /** True for the events the size cap never drops: retention and session length are built from them. */
+  /**
+   * True for the events the size cap never drops: retention and session length are built from them, and a player's
+   * message is what the player chose to send.
+   */
   static isEssential(name: string | null | undefined): boolean {
-    return name === "session_start" || name === "session_end"
+    return name === "session_start" || name === "session_end" || name === FeedbackRules.eventName
   }
 
   /** Buffers one event line. It reaches the storage at the next {@link persist}, or now with a full batch. */
