@@ -1,5 +1,6 @@
 import { HintDotClient, LEVEL_COMPLETE, LEVEL_FAIL, LEVEL_START, type HintDotStatus } from "../core/client"
 import type { HintDotMode, HintDotReportLevel } from "../core/config"
+import type { FeedbackCategory } from "../core/feedback"
 import type { Log } from "../core/host"
 import { keyHash, uuidV7 } from "../core/ids"
 import type { HintDotConsent } from "../core/state"
@@ -262,6 +263,30 @@ export const HintDot = {
   /** The recommended `level_fail` event with `level` and, when given, `reason`. */
   levelFail(level: string | number, reason?: string, props?: Record<string, unknown>): void {
     call((c) => c.track(LEVEL_FAIL, { ...props, level, ...(reason === undefined ? {} : { reason }) }))
+  },
+
+  /**
+   * Sends a message the player wrote in the game's own feedback form, at once rather than at the send interval. The SDK draws no form: the game shows its own, with an "Attach technical details" check that is off
+   * until the player ticks it, and the list of what it attaches under it: game version, platform and the last lines
+   * of the console.
+   *
+   * With consent, or in anonymous mode, the message belongs to the player's session like any event, so the Feedback
+   * screen shows what the player did before it. Without consent it is still sent, as the message alone: no install
+   * id, session or device, and the version and platform only when the player attached the details. An empty text is
+   * not sent, one over 4,096 characters is cut, a category other than `"bug"` or `"other"` is left out, and more
+   * than 5 messages a minute are dropped, each with a console warning.
+   *
+   * ```js
+   * HintDot.sendFeedback(form.text, "bug", { level: "1-2" }, form.attachDetails)
+   * ```
+   */
+  sendFeedback(text: string, category?: FeedbackCategory | null, props?: Record<string, unknown> | null,
+    attachDetails?: boolean): void {
+    call((c) => {
+      c.sendFeedback(text, category, props, attachDetails === true)
+      /* Now, not at the next tick: a player often closes the tab right after writing. */
+      void c.tick()
+    })
   },
 
   /** Reports an error the game caught itself, as an `error` event with its stack. */

@@ -2,6 +2,7 @@ import { reportRank, type ClientConfig, type ClientHost } from "./config"
 import { Dispatcher, type SendState } from "./dispatcher"
 import { ErrorFilter, type StackFrame } from "./errors"
 import { eventJson, type HintDotEvent } from "./event"
+import { FeedbackRules, LogTail, admitFeedback, feedbackProps, feedbackText, isCategory, type FeedbackCategory } from "./feedback"
 import { FrameStats, addFrameProps } from "./frames"
 import type { Log } from "./host"
 import { anonymousWeekOf, keyHash, uuidV7 } from "./ids"
@@ -89,6 +90,10 @@ export class HintDotClient {
   private quality: string | null = null
   /* The device keys the open session's session_start carried: null for a session this page did not start. */
   private startDevice: ReadonlySet<string> | null = null
+  private readonly logTail = new LogTail()
+  /* When this page's last messages were sent, for FeedbackRules.maxPerMinute. */
+  private readonly feedbackSent: number[] = []
+  private feedbackLimitWarned = false
 
   /** Throws when the key or the endpoint is empty: the one mistake that is the developer's to fix at once. */
   constructor(
@@ -222,6 +227,86 @@ export class HintDotClient {
   }
 
   /**
+   * Sends a message the player wrote in the game's own form, with the category the player picked. It goes with the
+   * next tick, without waiting for the send interval: a player often leaves right after writing.
+   *
+   * With the player's consent, or in anonymous mode, it is an event of the open session like any other: it carries
+   * the install id or the anonymous id, the session and the next number in it, and waits in the stored queue while
+   * offline. Without consent (full mode before the answer, after a "no", after an opt-out) it is still sent, because
+   * the player asked to send it, but as the message alone: no install id, anonymous id, session or session number,
+   * and nothing else is collected because of it. Such a message is held in memory only, never stored, and a failed
+   * send is tried again while the page lives.
+   *
+   * `attachDetails` is the player's answer to the form's "Attach technical details" check, off unless the player
+   * ticks it. On, the message carries the game's last console lines ({@link addLogLine}), every absolute path cut to
+   * its file name. Without consent it also adds the game's version, platform and engine.
+   *
+   * Checked here, each with a warning: a text that is not a string, empty or blank is not sent, one over 4,096
+   * characters is sent cut, a category other than `bug` or `other` is left out, properties that break the rules are
+   * left out, and more than 5 messages a minute are dropped.
+   */
+  sendFeedback(text: unknown, category?: unknown, props?: unknown, attachDetails = false): void {
+    if (!this.open) return
+    const message = feedbackText(text)
+    if (!message) {
+      this.log.warn("A feedback message without text is not sent.")
+      return
+    }
+    if (message.cut) this.log.warn(`A feedback message is longer than ${FeedbackRules.maxTextLength} characters: it is sent cut.`)
+    let kind: FeedbackCategory | null = null
+    if (isCategory(category)) kind = category ?? null
+    else this.log.warn(`Feedback category '${String(category)}' is not one of 'bug' and 'other': the message is sent without a category.`)
+    const now = this.host.clock.now()
+    if (!admitFeedback(this.feedbackSent, now)) {
+      if (!this.feedbackLimitWarned) this.log.warn(`More than ${FeedbackRules.maxPerMinute} feedback messages in a minute: further ones are dropped.`)
+      this.feedbackLimitWarned = true
+      return
+    }
+    this.feedbackLimitWarned = false
+    const clean = feedbackProps(kind, props)
+    if (clean.problem) this.log.warn(clean.problem)
+    const log = attachDetails ? this.logTail.text() : ""
+    if (this.collecting) {
+      this.wake(now)
+      this.ensureSession(now)
+      const current = this.tracker.current!
+      this.emit(FeedbackRules.eventName, clean.props, now, current.id, this.tracker.nextSeq(), "", [], null,
+        this.owner(), { log, text: message.text })
+    } else {
+      this.dispatcher.hold(eventJson({
+        eventId: uuidV7(now, this.host.random),
+        name: FeedbackRules.eventName,
+        clientTime: now,
+        installId: null,
+        anonId: null,
+        sessionId: null,
+        seq: 0,
+        appVersion: attachDetails ? this.config.appVersion : null,
+        platform: attachDetails ? this.config.platform : null,
+        engine: attachDetails ? this.config.engine : "",
+        engineVersion: attachDetails ? this.config.engineVersion : "",
+        sessionNum: 0,
+        props: clean.props,
+        stack: "",
+        frames: [],
+        log,
+        text: message.text,
+      }))
+      this.info("Holding a feedback message sent without consent.")
+    }
+    this.dispatcher.flush()
+  }
+
+  /**
+   * Keeps one console line in memory for a message that attaches it ({@link sendFeedback}): the last 4,096
+   * characters, every absolute path cut to its file name. Never stored or sent otherwise. The browser layer feeds
+   * every console line, whatever the report level sends as events.
+   */
+  addLogLine(line: string): void {
+    this.logTail.add(line)
+  }
+
+  /**
    * Records the player's answer. It is stored, so later page loads and the game's other tabs keep it. In full
    * mode `true` gives the install a new id and starts its first session, with `session_start` and
    * `first_launch`: nothing from before the answer is sent. After an earlier `false` it is a new install the
@@ -329,10 +414,13 @@ export class HintDotClient {
   /**
    * The periodic tick: times the session out after 30 minutes of inactivity, saves it every 10 seconds, sends
    * a `heartbeat` when the active session queued nothing for 30 seconds and the device is online, writes the
-   * buffered events and sends when a send is due. Resolves when a started send is answered.
+   * buffered events and sends when a send is due. While nothing is collected it sends only a message held in
+   * memory ({@link sendFeedback}). Resolves when a started send is answered.
    */
   async tick(): Promise<void> {
-    if (!this.open || !this.collecting) return
+    if (!this.open) return
+    /* Not collecting: only a message held in memory (sendFeedback) may go. */
+    if (!this.collecting) return this.dispatcher.tick(true)
     const now = this.host.clock.now()
     const quietSince = this.tracker.advance(now)
     if (quietSince !== null) this.endSession("timeout", quietSince)
@@ -391,7 +479,8 @@ export class HintDotClient {
 
   /**
    * The page is going away: queues `session_end` (`reason: quit`), writes the queue and starts one last send
-   * at once, without waiting for another tab (a request started now outlives the page). Later calls are
+   * at once, without waiting for another tab (a request started now outlives the page). The player's messages
+   * waiting in memory go first, also without consent, when nothing else is written or sent. Later calls are
    * ignored.
    */
   quit(): void {
@@ -405,6 +494,9 @@ export class HintDotClient {
     if (this.collecting) {
       this.queue.persist()
       void this.dispatcher.exit()
+    } else {
+      /* Only the messages the player sent without consent, which live in memory. */
+      void this.dispatcher.exit(true)
     }
     this.dispatcher.close()
   }
@@ -452,6 +544,11 @@ export class HintDotClient {
     if (!this.collecting) {
       /* No session to time: only whether the page is in front, for the session a later yes or opt-in opens. */
       change(now)
+      /* A hidden tab's timers slow to once a minute: a message waiting in memory goes now. */
+      if (!this.tracker.active) {
+        this.dispatcher.flush()
+        await this.dispatcher.tick(true)
+      }
       return
     }
     const wasActive = this.tracker.active
@@ -556,10 +653,11 @@ export class HintDotClient {
   /*
    * The server named the app's data epoch. Another than the kept one means the app's data was deleted there, so
    * the level counts start again, as for a new install. The first one an install learns is only kept: whether a
-   * deletion came before cannot be told.
+   * deletion came before cannot be told. Not collecting, nothing is kept: the answer was to a message sent without
+   * consent, or came after a "no" or an opt-out.
    */
   private onDataEpoch(epoch: number): void {
-    if (this.state.dataEpoch === epoch) return
+    if (!this.collecting || this.state.dataEpoch === epoch) return
     if (this.state.dataEpoch !== null && Object.keys(this.state.levels).length > 0) {
       this.state.levels = {}
       this.levelsFullWarned = false
@@ -687,7 +785,8 @@ export class HintDotClient {
   }
 
   private emit(name: string, props: Props, at: number, sessionId: string, seq: number, stack = "",
-    frames: StackFrame[] = [], dataEpoch: number | null = null, owner: SessionOwner = this.owner()): void {
+    frames: StackFrame[] = [], dataEpoch: number | null = null, owner: SessionOwner = this.owner(),
+    message: { log: string; text: string } | null = null): void {
     const e: HintDotEvent = {
       eventId: uuidV7(this.host.clock.now(), this.host.random),
       name,
@@ -705,6 +804,8 @@ export class HintDotClient {
       stack,
       frames,
       dataEpoch,
+      log: message?.log,
+      text: message?.text ?? null,
     }
     this.lastEmit = this.host.clock.now()
     this.queue.append(eventJson(e))

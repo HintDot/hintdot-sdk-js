@@ -49,6 +49,8 @@ export class FakeTransport implements Transport {
   fallback: HttpResult = { status: 202 }
   /* Absent unless a test gives it one: see withBeacon. */
   beacon?: (url: string, body: string) => boolean
+  /* Absent unless a test gives it one: the room left of the browser's 64 KB. */
+  beaconRoom?: () => number
   /* When set, a request waits for the test to call release(). */
   hold = false
   private waiting: (() => void)[] = []

@@ -31,7 +31,12 @@ HintDot.levelFail("1-1", "fell")        // reason, optional
 HintDot.track("item_bought", { item: "sword", price: 120 })
 HintDot.setLoading(true)                // around a load the game waits for, kept out of the frame rate
 HintDot.setOptOut(true)                 // "do not count me" in settings: nothing is sent at all
+HintDot.sendFeedback(text, "bug", { level: "1-1" }, attachDetails) // from the game's own feedback form
 ```
+
+`sendFeedback` takes what the player wrote, `"bug"` or `"other"`, and whether the player ticked "Attach technical
+details" in the game's form (off until ticked): then the game's last console lines go with the message. Without
+consent the message is still sent, alone, with no id or session.
 
 Every call made before `init` waits for it. No call throws: a problem, such as a bad event name, is a
 warning in the console with a `[HintDot]` prefix.
