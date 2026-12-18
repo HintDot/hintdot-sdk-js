@@ -106,7 +106,7 @@ describe("sending", () => {
     expect(first!.body.sent_at).not.toBe(second!.body.sent_at)
     expect(second!.body).toMatchObject({ api_key: "hd_test", sdk: "js/0.0.0-test" })
     expect(second!.body).not.toHaveProperty("debug")
-    expect(first!.url).toBe("https://api.example.test/api/v1/events")
+    expect(first!.url).toBe("https://api.example.test/v1/events")
   })
 
   /* Scenario N10. */

@@ -24,7 +24,7 @@ export interface HintDotStatus {
 export type ConsoleKind = "error" | "warn" | "log"
 
 /** The ingestion path under the endpoint. */
-export const INGEST_PATH = "/api/v1/events"
+export const INGEST_PATH = "/v1/events"
 /** How often the open session is saved for recovery after a closed tab. */
 export const SAVE_INTERVAL_MS = 10_000
 /** How often queued events are sent in a release build. */

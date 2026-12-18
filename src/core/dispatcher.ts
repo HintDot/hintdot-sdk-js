@@ -6,7 +6,7 @@ import { epochOf } from "./state"
 
 /** Where and how a {@link Dispatcher} sends. */
 export interface DispatcherSettings {
-  /** The ingestion URL, `…/api/v1/events`. */
+  /** The ingestion URL, `…/v1/events`. */
   url: string
   /** The app's ingestion key, sent in the body so the browser needs no CORS preflight. */
   apiKey: string

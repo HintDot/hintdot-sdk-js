@@ -1,5 +1,6 @@
 ## Unreleased
 
+* **Events go to `/v1/events`**, not `/api/v1/events`. The endpoint stays `https://api.hintdot.com`.
 * **Player feedback:** `HintDot.sendFeedback(text, "bug", props, attachDetails)` sends a message the player wrote in
   the game's own form, at once. With consent, or in anonymous mode, it belongs to the session, so the Feedback screen
   shows what the player did before it. Without consent it is still sent, as the message alone, held in memory and
