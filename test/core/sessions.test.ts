@@ -134,7 +134,7 @@ describe("sessions", () => {
   })
 
   /* Scenario U1, U2. */
-  it("a new version or build is one app_update with the previous version", async () => {
+  it("a new version or build is one app_update with the previous version and what changed", async () => {
     const r = rig({ appVersion: "1.0.0", build: "a" })
     r.client.quit()
     for (const [appVersion, build] of [["1.0.0", "a"], ["1.1.0", "a"], ["1.1.0", "b"], ["1.1.0", ""]] as const) {
@@ -143,7 +143,10 @@ describe("sessions", () => {
     }
 
     const updates = r.transport.events().filter((e) => e.name === "app_update")
-    expect(updates.map((e) => e.props)).toEqual([{ previous_version: "1.0.0" }, { previous_version: "1.1.0" }])
+    expect(updates.map((e) => e.props)).toEqual([
+      { previous_version: "1.0.0", changed: "version" },
+      { previous_version: "1.1.0", changed: "rebuild" },
+    ])
   })
 
   /* Scenario A3. */

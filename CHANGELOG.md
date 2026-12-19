@@ -1,3 +1,8 @@
+## Unreleased
+
+* **`app_update` says what changed:** its new property `changed` is `version` or `rebuild`. A new build of the same
+  version showed `previous_version` equal to the current one and read as a mistake.
+
 ## 0.1.0-rc.2
 
 * **Events go to `/v1/events`**, not `/api/v1/events`. The endpoint stays `https://api.hintdot.com`.
