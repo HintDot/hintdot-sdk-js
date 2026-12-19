@@ -126,6 +126,26 @@ describe("tabs of one game", () => {
     expect(sizes[1]).toBeLessThan(sizes[0]!)
   })
 
+  /* Scenario N16. */
+  it.each(["offline", "backoff", "stopped"])("a page closed %s hands nothing and starts no request", async (why) => {
+    const r = rig()
+    const beacons = withBeacon(r.transport)
+    if (why === "offline") {
+      r.online.value = false
+    } else {
+      r.transport.answers = [{ status: why === "backoff" ? 503 : 401 }]
+      await sendNow(r.client)
+    }
+    const requests = r.transport.requests.length
+    r.client.track("last_move")
+    r.client.quit()
+    await Promise.resolve()
+
+    expect(beacons).toEqual([])
+    expect(r.transport.requests).toHaveLength(requests)
+    expect(r.store.queued().map((e) => e.name)).toEqual(expect.arrayContaining(["last_move", "session_end"]))
+  })
+
   /* Scenario T8. */
   it("when the browser refuses every beacon no request starts, one the page would not outlive", async () => {
     const r = rig()
