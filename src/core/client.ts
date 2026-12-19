@@ -580,9 +580,12 @@ export class HintDotClient {
       this.trackLocked("first_launch", {}, now)
       this.state.firstLaunchSent = true
     }
-    const changed = this.state.version !== null && (this.state.version !== this.config.appVersion
-      || (!!this.state.build && !!this.config.build && this.state.build !== this.config.build))
-    if (changed) this.trackLocked("app_update", { previous_version: this.state.version }, now)
+    const newVersion = this.state.version !== null && this.state.version !== this.config.appVersion
+    const newBuild = this.state.version !== null
+      && !!this.state.build && !!this.config.build && this.state.build !== this.config.build
+    if (newVersion || newBuild) {
+      this.trackLocked("app_update", { previous_version: this.state.version, changed: newVersion ? "version" : "rebuild" }, now)
+    }
     this.state.version = this.config.appVersion
     /* An unknown build keeps the last known one, so a run without one is no update. */
     if (this.config.build) this.state.build = this.config.build
