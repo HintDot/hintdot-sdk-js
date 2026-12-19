@@ -1,6 +1,6 @@
 ## 0.1.0-rc.3
 
-* **`app_update` says what changed:** a new property `changed`, `version` or `rebuild`.
+* **`app_update` says what changed:** a new property `changed` with the value `version` (a new version number) or `rebuild` (a new build of the same version).
 
 ## 0.1.0-rc.2
 
