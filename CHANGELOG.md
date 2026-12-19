@@ -1,7 +1,6 @@
-## Unreleased
+## 0.1.0-rc.3
 
-* **`app_update` says what changed:** its new property `changed` is `version` or `rebuild`. A new build of the same
-  version showed `previous_version` equal to the current one and read as a mistake.
+* **`app_update` says what changed:** a new property `changed`, `version` or `rebuild`.
 
 ## 0.1.0-rc.2
 
