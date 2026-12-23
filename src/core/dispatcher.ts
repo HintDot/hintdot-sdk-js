@@ -18,6 +18,18 @@ export interface DispatcherSettings {
   verbose: boolean
   /** Told the app's data epoch (`data_epoch`, epoch milliseconds) each accepted batch's answer names. */
   dataEpoch?: (epoch: number) => void
+  /**
+   * Told the app's data epoch and the refused batch's lines when the server refused a batch made for another epoch
+   * (HTTP 409, `DATA_EPOCH_CHANGED`): the app's data was deleted there. The batch is out of the queue by then: the
+   * listener decides what of it to queue again.
+   */
+  dataEpochChanged?: (epoch: number, refused: readonly string[]) => void
+  /** The app's data epoch each batch is made for, read as each envelope is built. Null: the batch names none. */
+  knownDataEpoch?: () => number | null
+  /** Told the lines of each batch the server stored and the indices among them it refused. */
+  stored?: (lines: readonly string[], refused: ReadonlySet<number>) => void
+  /** Told the lines of each batch dropped unsent: refused whole but for deleted data, or an event too large. */
+  dropped?: (lines: readonly string[]) => void
 }
 
 /** Where sending stands: the last answer, a running backoff, a stop. */
@@ -287,12 +299,21 @@ export class Dispatcher {
         if (!held) this.maxLines = EventQueue.maxEventsPerBatch
         const epoch = epochOf(data?.data_epoch)
         if (epoch !== null) this.settings.dataEpoch?.(epoch)
+        this.settings.stored?.(batch.lines, refusedIndices(data))
         break
       }
-      case "drop":
-        this.log.warn(`The server rejected a batch of ${count} event(s) with HTTP ${result.status}: it was dropped.`)
+      case "drop": {
+        const changed = changedEpoch(result)
+        if (changed === null) {
+          this.log.warn(`The server rejected a batch of ${count} event(s) with HTTP ${result.status}: it was dropped.`)
+        } else {
+          this.info(`The app's data was deleted on the server: a batch of ${count} event(s) made for it was dropped.`)
+        }
         this.remove(batch, held)
+        if (changed !== null) this.settings.dataEpochChanged?.(changed, batch.lines)
+        else this.settings.dropped?.(batch.lines)
         break
+      }
       case "split": {
         const outcome = held ? "single" : this.queue.split(batch)
         if (outcome === "failed") {
@@ -307,6 +328,7 @@ export class Dispatcher {
         if (outcome === "single") {
           this.log.warn("An event is larger than the server accepts (HTTP 413): it was dropped.")
           this.remove(batch, held)
+          this.settings.dropped?.(batch.lines)
         } else {
           this.info(`A batch of ${count} event(s) is too large (HTTP 413): the halves go next.`)
         }
@@ -348,8 +370,9 @@ export class Dispatcher {
   }
 
   private body(batch: QueuedBatch, now: number): string {
+    const epoch = this.settings.knownDataEpoch?.() ?? null
     const head = `{"api_key":${JSON.stringify(this.settings.apiKey)},"sent_at":${JSON.stringify(iso(now))},`
-      + `"sdk":${JSON.stringify(this.settings.sdk)},"events":[`
+      + `"sdk":${JSON.stringify(this.settings.sdk)},${epoch === null ? "" : `"data_epoch":${epoch},`}"events":[`
     return `${head}${batch.lines.join(",")}]}`
   }
 
@@ -369,6 +392,18 @@ function answerData(body: string | undefined): Record<string, unknown> | null {
   }
 }
 
+/* The indices of the events the server stored the batch without, as its answer names them. */
+function refusedIndices(data: Record<string, unknown> | null): ReadonlySet<number> {
+  const indices = new Set<number>()
+  const refused = data?.refused
+  if (!Array.isArray(refused)) return indices
+  for (const entry of refused) {
+    const index = entry && typeof entry === "object" ? (entry as { index?: unknown }).index : undefined
+    if (typeof index === "number") indices.add(index)
+  }
+  return indices
+}
+
 function seconds(ms: number): string {
   return `${Math.ceil(ms / 1000)} s`
 }
@@ -379,5 +414,16 @@ function eventName(line: string): string {
     return typeof name === "string" ? name : "?"
   } catch {
     return "?"
+  }
+}
+
+/* The app's data epoch a refusal names when the batch was made for another one (409 DATA_EPOCH_CHANGED), else null. */
+function changedEpoch(result: HttpResult): number | null {
+  if (result.status !== 409 || !result.body) return null
+  try {
+    const answer = JSON.parse(result.body) as { code?: unknown; args?: { dataEpoch?: unknown } } | null
+    return answer?.code === "DATA_EPOCH_CHANGED" ? epochOf(answer.args?.dataEpoch) : null
+  } catch {
+    return null
   }
 }

@@ -31,12 +31,50 @@ HintDot.levelFail("1-1", "fell")        // reason, optional
 HintDot.track("item_bought", { item: "sword", price: 120 })
 HintDot.setLoading(true)                // around a load the game waits for, kept out of the frame rate
 HintDot.setOptOut(true)                 // "do not count me" in settings: nothing is sent at all
-HintDot.sendFeedback(text, "bug", { level: "1-1" }, attachDetails) // from the game's own feedback form
+HintDot.sendFeedback(text, "bug", { level: "1-1" }, attachDetails, attachScreenshot) // from the game's own form
 ```
 
-`sendFeedback` takes what the player wrote, `"bug"` or `"other"`, and whether the player ticked "Attach technical
+`sendFeedback` takes what the player wrote, `"bug"`, `"idea"` or `"other"`, and whether the player ticked "Attach technical
 details" in the game's form (off until ticked): then the game's last console lines go with the message. Without
 consent the message is still sent, alone, with no id or session.
+
+### A screenshot with the message
+
+Take the picture when the player presses the game's "report a bug" button, before the form covers the game, and show
+it in the form with an "Attach screenshot" check, ticked:
+
+```js
+reportButton.onclick = () => {
+  const preview = HintDot.captureFeedbackScreenshot(gameCanvas) // a canvas for the form, or null
+  openForm(preview)
+}
+// on Send
+HintDot.sendFeedback(form.text, "bug", { level }, form.attachDetails, form.attachScreenshot)
+```
+
+Without an argument the largest canvas on the page is taken. Only the canvas is in the picture, not the page's HTML
+over it. A WebGL canvas reads as empty outside the game's own frame: pass the engine's snapshot (Phaser's
+`game.renderer.snapshot`), or create the context with `preserveDrawingBuffer: true`. The picture is scaled to 1280
+pixels on its long side (`screenshotSize`) and goes as a JPEG after the message. With consent it waits in the
+browser's IndexedDB until then, so a tab closed or offline sends it at the next visit.
+
+The player can draw on it before sending: a pen to point at the problem, a box to hide a name or a chat.
+`HintDot.HintDotScreenshotMarkup` does the drawing, the game draws the editor. On Done,
+`HintDot.setFeedbackScreenshot(markup)` replaces the picture, and the original never leaves the device:
+
+```js
+const markup = HintDot.HintDotScreenshotMarkup.create(preview)
+editor.append(markup.canvas)
+markup.canvas.onpointerdown = (e) => {
+  const at = markup.toPicture(e.clientX, e.clientY)
+  if (at) markup.startLine(at.x, at.y, markup.toPictureLength(4)) // continueLine on pointermove
+}
+hideButton.onclick = () => markup.addBox(x0, y0, x1, y1) // corners in the picture's pixels
+undoButton.onclick = () => markup.undo()
+doneButton.onclick = () => HintDot.setFeedbackScreenshot(markup)
+```
+
+`examples/shared/feedback-form.js` is a whole form with the editor, used by the canvas example and the playground.
 
 Every call made before `init` waits for it. No call throws: a problem, such as a bad event name, is a
 warning in the console with a `[HintDot]` prefix.
@@ -52,6 +90,8 @@ warning in the console with a `[HintDot]` prefix.
 | `debug` | true on `localhost` and `file:` | Sends queued events every 2 seconds. The server is not told: give a game in development its own app and key. |
 | `reportLevel` | `"warnings"` | `none`, `exceptions` (uncaught errors and rejections), `errors` (adds `console.error`), `warnings` (adds `console.warn`), `logs` (adds every console line). |
 | `collectFps` | `true` | The frame rate, sent on `session_end`. `true` counts the browser's animation frames: the game's own when it draws on each of them (Phaser, PixiJS, Three.js and Unity by default) and slower with a heavy game, but not with a frame rate limit, a loop on `setTimeout` or a paused menu still on screen. `"manual"`: the game calls `HintDot.frame()` once per frame it draws, in Phaser `game.events.on("poststep", () => HintDot.frame())`. `false`: none. |
+| `screenshotSize` | `"medium"` | The long side of a feedback screenshot: `small` (854 pixels), `medium` (1280) or `large` (1920). A smaller game is kept as it is. |
+| `screenshotQuality` | `75` | The JPEG quality of a feedback screenshot, 1 to 100. |
 | `verboseLog` | `false` | Logs every event and send to the console. |
 | `endpoint` | `https://api.hintdot.com` | |
 
@@ -126,8 +166,12 @@ http://localhost:5173/?key=hd_test&endpoint=http://127.0.0.1:4100&verbose. The p
 5173 is taken. Vite serves only that example's folder, so `/examples/phaser/dist/` is the built game on the stub
 server above, not a path of the dev server.
 
-Open an example from a server, not as a file: some browsers and previews do not load `hintdot.min.js` next
-to a page opened from disk.
+The canvas example and the playground also work opened from disk: run `npm run build` once, which puts
+`hintdot.min.js` beside them, then open `examples/playground/index.html` in the browser. The playground has fields for the key and the
+service, kept in the browser, and takes them from the address too. The canvas example reads them only from the
+address, for example `file:///C:/.../examples/canvas/index.html?key=hd_test&endpoint=http://127.0.0.1:4100`. The shared helpers in
+`examples/shared` are plain scripts for this reason, since browsers do not import modules into a page opened from
+disk. The Phaser example needs its build or Vite.
 
 ## Verify
 

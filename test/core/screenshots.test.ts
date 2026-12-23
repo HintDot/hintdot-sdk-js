@@ -1,0 +1,333 @@
+import { describe, expect, it } from "vitest"
+import { FeedbackRules } from "../../src/core/feedback"
+import { ScreenshotRules, jpegSize, screenshotProblem } from "../../src/core/screenshot"
+import { ScreenshotUploads } from "../../src/core/screenshotUploads"
+import { MAX_BACKOFF_MS } from "../../src/core/sendPolicy"
+import { rig, sendNow, type Rig } from "./fakes"
+
+/* A JPEG header that declares `width` x `height`, padded to `size` bytes: the SDK reads only the header. */
+function jpeg(width = 1280, height = 720, size = 64, mark = 1): Uint8Array {
+  const bytes = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, mark, 0x00,
+    0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff, 0x03,
+    0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]
+  while (bytes.length < size - 2) bytes.push(0)
+  bytes.push(0xff, 0xd9)
+  return Uint8Array.from(bytes)
+}
+
+const isMessage = (e: Record<string, unknown>) => e.name === FeedbackRules.eventName
+
+/* A started client in full mode with consent, its first batch sent. */
+async function collecting(): Promise<Rig> {
+  const r = rig({ mode: "full" })
+  r.client.setConsent(true)
+  await sendNow(r.client)
+  return r
+}
+
+/* Sends a message with the kept picture: one tick sends it and, once stored, its picture. Returns its event id. */
+async function sendWithPicture(r: Rig, text = "The boss froze"): Promise<string> {
+  r.client.sendFeedback(text, "bug", null, false, true)
+  await r.client.tick()
+  return r.transport.events().filter(isMessage).at(-1)!.event_id as string
+}
+
+describe("feedback screenshots", () => {
+  /* Scenario P11. */
+  it("a new capture replaces the kept one, and a send takes it", async () => {
+    const r = await collecting()
+    r.client.keepScreenshot(jpeg(1280, 720, 64, 1))
+    r.client.keepScreenshot(jpeg(1280, 720, 64, 2))
+    const id = await sendWithPicture(r)
+
+    expect(r.transport.jpegs).toHaveLength(1)
+    expect(r.transport.jpegs[0]!.jpeg, "the newest capture").toEqual(jpeg(1280, 720, 64, 2))
+    expect(r.transport.jpegs[0]!.url).toBe(`https://api.example.test/v1/feedback/${id}/screenshot`)
+
+    await sendWithPicture(r, "again")
+    expect(r.transport.jpegs, "the send took it: the next has none").toHaveLength(1)
+  })
+
+  /* Scenario P12. */
+  it("a picture goes only when the send attaches it", async () => {
+    const r = await collecting()
+    r.client.keepScreenshot(jpeg())
+    r.client.sendFeedback("No picture")
+    await r.client.tick()
+    expect(r.transport.jpegs, "off by default").toEqual([])
+
+    await sendWithPicture(r, "With the check but no capture")
+    expect(r.transport.jpegs, "the send without the check dropped the kept picture").toEqual([])
+    expect(r.log.warnings, "no capture is no problem").toEqual([])
+  })
+
+  /* Scenario P13. */
+  it("the picture goes in its own request after its message was stored", async () => {
+    const r = await collecting()
+    r.client.keepScreenshot(jpeg())
+    r.transport.hold = true
+    r.client.sendFeedback("The boss froze", null, null, false, true)
+    const first = r.client.tick()
+    await Promise.resolve()
+    await r.client.tick()
+    expect(r.transport.jpegs, "not while its message is on the wire").toEqual([])
+    expect(JSON.stringify(r.transport.requests.at(-1)!.body), "never inside the batch").not.toContain("screenshot")
+
+    r.transport.hold = false
+    r.transport.release()
+    await first
+    expect(r.transport.jpegs).toHaveLength(1)
+    expect(r.transport.jpegs[0]!.apiKey).toBe("hd_test")
+  })
+
+  /* Scenario P13: a message refused or dropped takes its picture with it. */
+  it("a refused or dropped message drops its picture", async () => {
+    const r = await collecting()
+    r.transport.answers.push({ status: 202, body: `{"success":true,"data":{"accepted":0,"rejected":1,"refused":[{"index":0,"reason":"x"}]}}` })
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r, "refused")
+    r.transport.answers.push({ status: 400 })
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r, "dropped")
+    await r.client.tick()
+
+    expect(r.transport.jpegs).toEqual([])
+    expect(r.pictures.values.size, "gone from the store too").toBe(0)
+  })
+
+  /* Scenario P14. */
+  it("an upload is retried on 429 and 503 after its wait", async () => {
+    const r = await collecting()
+    r.transport.jpegAnswers.push({ status: 503, retryAfterMs: 60_000 }, { status: 429 })
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r)
+    expect(r.transport.jpegs).toHaveLength(1)
+
+    r.clock.advance(59_000)
+    await r.client.tick()
+    expect(r.transport.jpegs, "Retry-After holds").toHaveLength(1)
+    r.clock.advance(2_000)
+    await r.client.tick()
+    expect(r.transport.jpegs).toHaveLength(2)
+
+    r.clock.advance(MAX_BACKOFF_MS)
+    await r.client.tick()
+    expect(r.transport.jpegs, "a 429 waits a backoff, then goes").toHaveLength(3)
+    r.clock.advance(MAX_BACKOFF_MS)
+    await r.client.tick()
+    expect(r.transport.jpegs, "the 201 ended it").toHaveLength(3)
+  })
+
+  /* Scenario P14: 409 ends it quietly, 400, 404 and 413 drop it with a warning. */
+  it.each([[409, false], [400, true], [404, true], [413, true]])("an upload ends on HTTP %i", async (status, warns) => {
+    const r = await collecting()
+    r.transport.jpegAnswers.push({ status })
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r)
+    r.clock.advance(MAX_BACKOFF_MS)
+    await r.client.tick()
+
+    expect(r.transport.jpegs, "never retried").toHaveLength(1)
+    expect(r.pictures.values.size).toBe(0)
+    expect(r.log.warnings.some((w) => w.includes(`HTTP ${status}`))).toBe(warns)
+  })
+
+  /* Scenario P14: 401. */
+  it("an unknown key stops uploads and keeps the picture for the next load", async () => {
+    const r = await collecting()
+    r.transport.jpegAnswers.push({ status: 401 })
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r)
+    r.clock.advance(MAX_BACKOFF_MS)
+    await r.client.tick()
+
+    expect(r.transport.jpegs).toHaveLength(1)
+    expect(r.log.warnings.some((w) => w.includes("HTTP 401"))).toBe(true)
+    expect(r.pictures.values.size, "kept for the next load").toBe(1)
+  })
+
+  /* Scenario P15. */
+  it("with consent a picture waits in the store for the next load", async () => {
+    const r = await collecting()
+    r.online.value = false
+    r.client.keepScreenshot(jpeg())
+    r.client.sendFeedback("Offline", null, null, false, true)
+    await r.client.tick()
+    expect(r.pictures.values.size).toBe(1)
+    r.client.quit()
+
+    r.online.value = true
+    const next = r.reopen()
+    await sendNow(next)
+    const sent = r.transport.events()
+    expect(sent.some(isMessage), "the message goes first").toBe(true)
+    expect(r.transport.jpegs).toHaveLength(1)
+    expect(r.transport.jpegs[0]!.jpeg).toEqual(jpeg())
+    expect(r.pictures.values.size, "deleted once uploaded").toBe(0)
+  })
+
+  /* Scenario P15: a message stored before the page closed sends its picture at the next load, before any batch. */
+  it("a stored message's picture goes at the next load", async () => {
+    const r = await collecting()
+    r.transport.jpegAnswers.push({ status: 0 })
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r)
+    r.client.quit()
+    expect(r.pictures.values.get([...r.pictures.values.keys()][0]!)?.ready).toBe(true)
+
+    const next = r.reopen()
+    await next.tick()
+    expect(r.transport.jpegs).toHaveLength(2)
+  })
+
+  /* Scenario P15: at most three wait. */
+  it("at most three pictures wait, the oldest dropped", async () => {
+    const r = await collecting()
+    r.online.value = false
+    for (let i = 1; i <= 4; i++) {
+      r.clock.advance(20_000)
+      r.client.keepScreenshot(jpeg(1280, 720, 64, i))
+      r.client.sendFeedback(`message ${i}`, null, null, false, true)
+    }
+    await r.client.tick()
+
+    expect(r.pictures.values.size).toBe(ScreenshotUploads.maxWaiting)
+    expect(r.log.warnings.some((w) => w.includes("the oldest was dropped"))).toBe(true)
+  })
+
+  /* Scenario P15: a "no" or an opt-out deletes them with the queue. */
+  it.each([false, true])("a no or an opt-out deletes the stored pictures (opt-out: %s)", async (optOut) => {
+    const r = await collecting()
+    r.online.value = false
+    r.client.keepScreenshot(jpeg())
+    r.client.sendFeedback("Offline", null, null, false, true)
+    await r.client.tick()
+    expect(r.pictures.values.size).toBe(1)
+
+    if (optOut) r.client.setOptOut(true)
+    else r.client.setConsent(false)
+    await r.client.tick()
+    expect(r.pictures.values.size).toBe(0)
+  })
+
+  /* Scenario P15: a picture that could not be written waits in memory, and a "no" or an opt-out drops it too. */
+  it.each([false, true])("a no or an opt-out drops a picture that could not be written (opt-out: %s)", async (optOut) => {
+    const r = await collecting()
+    r.pictures.failWrites = true
+    r.transport.jpegAnswers.push({ status: 503 })
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r)
+    expect(r.transport.jpegs, "it waits in memory for a retry").toHaveLength(1)
+
+    if (optOut) r.client.setOptOut(true)
+    else r.client.setConsent(false)
+    r.clock.advance(MAX_BACKOFF_MS)
+    await r.client.tick()
+    expect(r.transport.jpegs, "nothing leaves after the player said no").toHaveLength(1)
+  })
+
+  /* Scenario P15: another tab's "no" reaches this tab's pictures. */
+  it("a no in another tab deletes the pictures here", async () => {
+    const r = await collecting()
+    r.online.value = false
+    r.client.keepScreenshot(jpeg())
+    r.client.sendFeedback("Offline", null, null, false, true)
+    await r.client.tick()
+    const other = r.reopen()
+    other.setConsent(false)
+    r.client.syncState()
+    await r.client.tick()
+    await other.tick()
+
+    r.online.value = true
+    await r.client.tick()
+    expect(r.pictures.values.size).toBe(0)
+    expect(r.transport.jpegs).toEqual([])
+  })
+
+  /*
+   * Scenario X5: the app's data deleted on the server drops the queue but the players' messages, the one in the
+   * refused batch and the one behind it, and keeps their pictures. They go again with the new epoch.
+   */
+  it("a refusal for deleted data keeps the messages and their pictures", async () => {
+    const r = await collecting()
+    r.transport.answers.push({ status: 202, body: `{"success":true,"data":{"data_epoch":1765000000000}}` })
+    r.client.track("menu_open")
+    await sendNow(r.client)
+    r.client.track("map_open")
+    r.client.keepScreenshot(jpeg())
+    r.client.sendFeedback("In the refused batch", null, null, false, true)
+    r.transport.hold = true
+    const onTheWire = sendNow(r.client)
+    await Promise.resolve()
+    r.client.track("shop_open")
+    r.client.keepScreenshot(jpeg())
+    r.client.sendFeedback("Behind the batch on the wire", null, null, false, true)
+    r.transport.answers.push({ status: 409, body: `{"success":false,"code":"DATA_EPOCH_CHANGED","args":{"dataEpoch":1766000000000}}` })
+    r.transport.hold = false
+    r.transport.release()
+    await onTheWire
+    await r.client.tick()
+
+    const last = r.transport.requests.at(-1)!.body
+    expect(last.data_epoch, "the messages went again with the new epoch").toBe(1766000000000)
+    const sent = last.events as Record<string, unknown>[]
+    expect(sent.filter(isMessage).map((e) => e.text)).toEqual(["In the refused batch", "Behind the batch on the wire"])
+    expect(sent.map((e) => e.name)).not.toContain("map_open")
+    expect(sent.map((e) => e.name)).not.toContain("shop_open")
+    expect(r.transport.jpegs, "their pictures were kept and went").toHaveLength(2)
+    expect(r.pictures.values.size).toBe(0)
+  })
+
+  /* Scenario P16. */
+  it.each(["before the answer", "after a no", "after an opt-out"])("without consent the picture lives in memory only: %s", async (how) => {
+    const r = rig({ mode: "full" })
+    if (how !== "before the answer") {
+      r.client.setConsent(true)
+      if (how === "after a no") r.client.setConsent(false)
+      else r.client.setOptOut(true)
+    }
+    r.transport.jpegAnswers.push({ status: 503 })
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r)
+    expect(r.transport.jpegs).toHaveLength(1)
+    expect(r.pictures.values.size, "never in the store").toBe(0)
+
+    r.clock.advance(MAX_BACKOFF_MS)
+    await r.client.tick()
+    expect(r.transport.jpegs, "retried while the page lives").toHaveLength(2)
+  })
+
+  /* Scenario P17. */
+  it("a failed capture sends the text alone", async () => {
+    const r = await collecting()
+    r.client.keepScreenshot(jpeg())
+    r.client.keepScreenshot(null)
+    await sendWithPicture(r)
+
+    expect(r.transport.jpegs).toEqual([])
+    expect(r.transport.events().some(isMessage), "the message still went").toBe(true)
+  })
+
+  /* Scenario P18. */
+  it("a picture the server would refuse is not uploaded, and the message goes", async () => {
+    const r = await collecting()
+    const refused = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), jpeg(4097, 100), jpeg(1280, 720, ScreenshotRules.maxBytes + 1)]
+    for (const picture of refused) {
+      r.clock.advance(20_000)
+      r.client.keepScreenshot(picture)
+      await sendWithPicture(r)
+    }
+
+    expect(r.transport.jpegs).toEqual([])
+    expect(r.log.warnings.filter((w) => w.includes("screenshot"))).toHaveLength(3)
+    expect(r.transport.events().filter(isMessage)).toHaveLength(3)
+  })
+
+  /* Scenario P18: the size comes from the frame header, past the segments before it. */
+  it("reads the size from the frame header", () => {
+    expect(jpegSize(jpeg(720, 1280))).toEqual({ width: 720, height: 1280 })
+    expect(screenshotProblem(jpeg(4096, 4096))).toBeNull()
+    expect(jpegSize(Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]))).toBeNull()
+  })
+})

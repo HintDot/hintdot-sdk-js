@@ -12,8 +12,9 @@ const KEEPALIVE_BUDGET = 60 * 1024
 let keepaliveBytes = 0
 
 /**
- * Sends with `fetch`, the body as `text/plain` so the browser needs no CORS preflight, and with `keepalive`
- * while the bodies on the wire stay under the browser's limit. Resolves with status 0 for a network failure,
+ * Sends with `fetch`, a batch as `text/plain` so the browser needs no CORS preflight, and with `keepalive`
+ * while the bodies on the wire stay under the browser's limit. A screenshot goes as `image/jpeg` with its key in a
+ * header, after a preflight. Resolves with status 0 for a network failure,
  * a blocker, a timeout or a missing `fetch`. Never rejects.
  */
 export const fetchTransport: Transport = {
@@ -45,6 +46,35 @@ export const fetchTransport: Transport = {
     } finally {
       if (timer !== null) clearTimeout(timer)
       if (keepalive) keepaliveBytes -= size
+    }
+  },
+
+  /*
+   * A screenshot is too large for keepalive's 64 KB, so it dies with the page: it waits in the picture store, and the
+   * next load sends it.
+   */
+  async postJpeg(url: string, apiKey: string, jpeg: Uint8Array): Promise<HttpResult> {
+    if (typeof fetch !== "function") return { status: 0 }
+    const abort = typeof AbortController === "function" ? new AbortController() : null
+    const timer = abort ? setTimeout(() => abort.abort(), TIMEOUT_MS) : null
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "image/jpeg", "X-Api-Key": apiKey },
+        body: new Blob([jpeg as BlobPart], { type: "image/jpeg" }),
+        credentials: "omit",
+        referrerPolicy: "strict-origin",
+        signal: abort?.signal,
+      })
+      await response.text().catch(() => undefined)
+      const result: HttpResult = { status: response.status }
+      const retryAfter = retryAfterMs(response.headers.get("Retry-After"))
+      if (retryAfter !== undefined) result.retryAfterMs = retryAfter
+      return result
+    } catch {
+      return { status: 0 }
+    } finally {
+      if (timer !== null) clearTimeout(timer)
     }
   },
 

@@ -1,7 +1,8 @@
 import { HintDot } from "hintdot-sdk-js"
 import { AUTO, Game, VERSION } from "phaser"
-import { showErrorToasts } from "../../shared/error-toast.js"
-import { showSetupNote } from "../../shared/setup-note.js"
+import "../../shared/error-toast.js"
+import "../../shared/feedback-form.js"
+import "../../shared/setup-note.js"
 import { BootScene } from "./scenes/BootScene"
 import { LevelScene } from "./scenes/LevelScene"
 import { MenuScene } from "./scenes/MenuScene"
@@ -22,8 +23,8 @@ HintDot.init({
   /* The frame rate counts Phaser's steps (below): a step skipped by a frame rate limit is no frame. */
   collectFps: "manual",
 })
-showSetupNote(document.getElementById("setup")!, HintDot)
-showErrorToasts(document.getElementById("boom")!, HintDot)
+window.HintDotExamples.showSetupNote(document.getElementById("setup")!, HintDot)
+window.HintDotExamples.showErrorToasts(document.getElementById("boom")!, HintDot)
 
 const game = new Game({
   type: AUTO,
@@ -35,6 +36,29 @@ const game = new Game({
   scene: [BootScene, MenuScene, LevelScene],
 })
 game.events.on("poststep", () => HintDot.frame())
+
+/*
+ * Phaser draws with WebGL here, whose canvas is empty outside the game's own frame: the screenshot comes from
+ * Phaser's snapshot, taken at the end of the next frame. The game pauses while the form is open, and its keyboard is
+ * off, so the letters typed in the form do not move the player.
+ */
+document.getElementById("report")!.addEventListener("click", () => {
+  game.renderer.snapshot((image) => {
+    const preview = image instanceof HTMLImageElement ? HintDot.captureFeedbackScreenshot(image) : null
+    const running = game.scene.getScenes(true)
+    for (const scene of running) scene.scene.pause()
+    if (game.input.keyboard) game.input.keyboard.enabled = false
+    const level = running.find((scene): scene is LevelScene => scene instanceof LevelScene)
+    window.HintDotExamples.openFeedbackForm(HintDot, {
+      preview,
+      props: level ? { level: level.number } : {},
+      onClose: () => {
+        if (game.input.keyboard) game.input.keyboard.enabled = true
+        for (const scene of running) scene.scene.resume()
+      },
+    })
+  })
+})
 
 document.getElementById("boom")!.addEventListener("click", () => {
   /* An uncaught error in the game's own code, outside Phaser's loop so the game goes on: reported with its stack. */

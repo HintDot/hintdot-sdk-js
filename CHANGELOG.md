@@ -1,3 +1,29 @@
+## Unreleased
+
+* **An idea category for feedback:** `sendFeedback(text, "idea")` beside `"bug"` and `"other"`. The examples' form has
+  Bug, Idea and Other.
+* **The app's data deleted on HintDot starts the install again:** every batch names the data epoch it was made for. A batch the server
+  refuses as made for deleted data (HTTP 409, `DATA_EPOCH_CHANGED`) drops what was queued but the players' feedback messages, which go again (one written offline after the deletion is kept), ends the open session
+  without a `session_end` and starts a new one at the next tick, event or return to the front, with `session_start`,
+  `session_num` 1 and `first_launch`, under the same install id. Stability, Retention and the first-session funnel see
+  the player again without a restart of the game.
+* **A screenshot with the player's message:** `HintDot.captureFeedbackScreenshot(canvas)` takes the game's canvas
+  when the player presses the report button and returns it for the form's preview. `sendFeedback(..., attachDetails,
+  attachScreenshot)` sends it as a JPEG after the message, 1280 pixels on the long side by default (`screenshotSize`,
+  `screenshotQuality`). With consent it waits in the browser's IndexedDB until it went, so a tab closed or offline
+  sends it at the next visit. Without consent it lives in memory only. A picture the server would refuse (over 1 MB or
+  4,096 pixels) is not sent, and the message still goes.
+* **The player marks up the screenshot:** `HintDot.HintDotScreenshotMarkup` draws pen strokes and boxes that hide a
+  name or a chat, with Undo, on a canvas the game shows in its own editor. `HintDot.setFeedbackScreenshot(markup)`
+  replaces the picture, so the original never leaves the device.
+* **The examples report a problem:** the canvas game has a "Report a problem" button that pauses the game and opens a
+  form with the screenshot and its markup editor. The Phaser example has the same button, its picture taken with
+  Phaser's `renderer.snapshot`, since its WebGL canvas reads empty outside the frame. The playground has a button for
+  each new call.
+* **The graphics card goes as the browser names it:** `gpu` and `gpu_vendor` in `session_start` carry WebGL's own
+  text, ANGLE's long description included. HintDot reads it down to the card, so Stability shows one row per card as
+  before.
+
 ## 0.1.0-rc.3
 
 * **`app_update` says what changed:** a new property `changed` with the value `version` (a new version number) or `rebuild` (a new build of the same version).

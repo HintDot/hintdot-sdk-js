@@ -9,16 +9,36 @@
     input { font: inherit; }
     button { font: inherit; margin: 2px; }
     pre { background: #f4f4f4; padding: 8px; max-height: 320px; overflow: auto; }
+    .feedback { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
+    .feedback canvas { border: 1px solid #ccc; }
+    #scene { width: 320px; height: 180px; }
+    #preview { width: 240px; min-height: 135px; border: 1px dashed #bbb; display: flex; align-items: center; justify-content: center; color: #888; }
+    #preview canvas { width: 240px; height: auto; display: block; }
+    textarea { font: inherit; width: 320px; height: 60px; }
+    #setup { font-size: 16px; background: #fff4d6; border: 1px solid #e0b84f; border-radius: 6px; padding: 10px 14px; margin: 12px 0; }
+    #setup[hidden] { display: none; }
+    #setup p { margin: 4px 0; }
+    .copy { border: 1px solid #c9a33f; background: #fffaf0; border-radius: 4px; padding: 1px 4px; margin: 0 2px; cursor: pointer; vertical-align: middle; line-height: 0; }
+    .copy svg { width: 14px; height: 14px; }
   </style>
 </head>
 <body>
   <h1>HintDot playground</h1>
-  <p>Every call of the SDK on one page, with what it holds and its log. Open it with <code>?key=hd_...&amp;endpoint=...</code>, see the README.</p>
+  <p>Every call of the SDK on one page, with what it holds and its log. The key and the service are kept in this browser.</p>
+  <!-- Why nothing will arrive yet and what to do, until the page has what it needs. -->
+  <div id="setup" role="status">
+    <p><b>The SDK is not built:</b> <code>hintdot.min.js</code> is missing beside this page, so no button works.</p>
+    <p>Run <code>npm run build</code> at the root of <code>hintdot-sdk-js</code>, then reload this page.</p>
+  </div>
 
   <fieldset>
     <legend>Start</legend>
+    <div>
+      <label>Key <input id="key" size="40" placeholder="hd_..."></label>
+      <label>Endpoint <input id="endpoint" size="32" placeholder="https://api.hintdot.com"></label>
+    </div>
     <label>Mode <select id="mode"><option>full</option><option>anonymous</option></select></label>
-    <label>Report level <select id="level"><option>warnings</option><option>none</option><option>exceptions</option><option>errors</option><option>logs</option></select></label>
+    <label>Report level <select id="level"><option>none</option><option>exceptions</option><option>errors</option><option selected>warnings</option><option>logs</option></select></label>
     <button id="init">HintDot.init</button>
   </fieldset>
 
@@ -57,14 +77,45 @@
     <button data-call="flush()">flush()</button>
   </fieldset>
 
+  <fieldset>
+    <legend>Feedback and screenshot</legend>
+    <div class="feedback">
+      <div>
+        <canvas id="scene" width="640" height="360"></canvas>
+        <div><small>The scene a capture takes: the largest canvas on the page.</small></div>
+      </div>
+      <div>
+        <div id="preview">no screenshot kept</div>
+        <small>What captureFeedbackScreenshot returned, with the marks after Done.</small>
+      </div>
+    </div>
+    <div>
+      <button id="capture">captureFeedbackScreenshot()</button>
+      <button id="markup" disabled>Mark up (HintDotScreenshotMarkup)</button>
+      <button id="drop">setFeedbackScreenshot(null)</button>
+    </div>
+    <div>
+      <textarea id="message">The door on level 2 does not open.</textarea>
+    </div>
+    <div>
+      <label>Category <select id="category"><option>bug</option><option>idea</option><option>other</option><option value="">none</option></select></label>
+      <label><input type="checkbox" id="details"> attachDetails</label>
+      <label><input type="checkbox" id="attach" checked> attachScreenshot</label>
+      <button id="send">sendFeedback(...)</button>
+      <button id="form">Open the example form</button>
+    </div>
+  </fieldset>
+
   <h2>Status</h2>
   <pre id="status"></pre>
   <h2>Log</h2>
   <pre id="log"></pre>
 
-  <script src="hintdot.min.js"></script>
   <script>
-    const params = new URLSearchParams(location.search)
+    /*
+     * The SDK's lines go to the Log below. Before the SDK loads: it keeps the console it found, so a hook added after
+     * it would never see its lines.
+     */
     const logView = document.getElementById("log")
     for (const method of ["warn", "info"]) {
       const original = console[method]
@@ -73,14 +124,78 @@
         if (String(args[0]).startsWith("[HintDot]")) logView.textContent += args.join(" ") + "\n"
       }
     }
-    document.getElementById("init").onclick = () => HintDot.init({
-      apiKey: params.get("key") || "hd_your_key",
-      endpoint: params.get("endpoint") || undefined,
-      mode: document.getElementById("mode").value,
-      reportLevel: document.getElementById("level").value,
-      verboseLog: true,
-      appVersion: "0.0.1",
+  </script>
+  <script src="hintdot.min.js"></script>
+  <!-- Plain scripts, not modules: the page works opened from disk too. -->
+  <script src="../shared/feedback-form.js"></script>
+  <script>
+    const params = new URLSearchParams(location.search)
+    /* The address wins, then what this browser kept: no editing of the address for every visit. */
+    const keyInput = document.getElementById("key")
+    const endpointInput = document.getElementById("endpoint")
+    keyInput.value = params.get("key") ?? localStorage.getItem("playground.key") ?? ""
+    endpointInput.value = params.get("endpoint") ?? localStorage.getItem("playground.endpoint") ?? ""
+    /* Always at the top: where the events go now, and how to set the key and the service. */
+    const setup = document.getElementById("setup")
+    function showSetup() {
+      /* The note about the missing build, already in the page, stays until the SDK is there. */
+      if (typeof HintDot === "undefined") return
+      const endpoint = endpointInput.value.trim() || "https://api.hintdot.com"
+      const state = keyInput.value.trim()
+        ? "<p><b>Events go to " + endpoint.replace(/[<>&"]/g, "") + "</b> with the key below.</p>"
+        : "<p><b>No app key: nothing will arrive.</b> Without a key the SDK sends with <code>hd_your_key</code>, "
+          + "and the server refuses every event (HTTP 401).</p>"
+      setup.innerHTML = state
+        + "<p>Put a key in <b>Key</b> below and press <b>HintDot.init</b>. The key is on the Setup page of a Game app on hintdot.com. "
+        + "Leave <b>Endpoint</b> empty: events go to hintdot.com and show in that app's reports. Nothing else needs to run.</p>"
+        + "<p><small>No account? The end-to-end tests' stub can take the events instead of hintdot.com: run "
+        + "<code>node test/e2e/server.mjs</code> at the root of <code>hintdot-sdk-js</code>, put <code>hd_test</code>" + copyButton("hd_test") + " in <b>Key</b> "
+        + "and <code>http://127.0.0.1:4100</code>" + copyButton("http://127.0.0.1:4100") + " in <b>Endpoint</b>. What arrived is at "
+        + "<a href=\"http://127.0.0.1:4100/__events\" target=\"_blank\" rel=\"noopener\">http://127.0.0.1:4100/__events</a>.</small></p>"
+    }
+    const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
+      + '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>'
+    const DONE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg>'
+    function copyButton(text) {
+      return `<button type="button" class="copy" data-copy="${text}" title="Copy" aria-label="Copy ${text}">${COPY_ICON}</button>`
+    }
+    /* The note is redrawn as the key is typed: one listener on it serves every copy button it holds. */
+    setup.addEventListener("click", async (e) => {
+      const button = e.target.closest("[data-copy]")
+      if (!button) return
+      const text = button.dataset.copy
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        /* No clipboard API here: the old way, through a selected field. */
+        const field = Object.assign(document.createElement("textarea"), { value: text })
+        document.body.append(field)
+        field.select()
+        document.execCommand("copy")
+        field.remove()
+      }
+      button.innerHTML = DONE_ICON
+      button.title = "Copied"
+      setTimeout(() => { button.innerHTML = COPY_ICON; button.title = "Copy" }, 1500)
     })
+    keyInput.addEventListener("input", showSetup)
+    endpointInput.addEventListener("input", showSetup)
+    showSetup()
+    document.getElementById("init").onclick = () => {
+      const key = keyInput.value.trim()
+      const endpoint = endpointInput.value.trim()
+      localStorage.setItem("playground.key", key)
+      localStorage.setItem("playground.endpoint", endpoint)
+      keyInput.disabled = endpointInput.disabled = true
+      HintDot.init({
+        apiKey: key || "hd_your_key",
+        endpoint: endpoint || undefined,
+        mode: document.getElementById("mode").value,
+        reportLevel: document.getElementById("level").value,
+        verboseLog: true,
+        appVersion: "0.0.1",
+      })
+    }
     for (const button of document.querySelectorAll("[data-call]")) {
       button.onclick = () => new Function("HintDot", `HintDot.${button.dataset.call}`)(HintDot)
     }
@@ -92,10 +207,73 @@
     document.getElementById("throw").onclick = () => { null.explode() }
     document.getElementById("reject").onclick = () => { Promise.reject(new Error("rejected in the playground")) }
     document.getElementById("warn").onclick = () => console.warn("A warning from the game")
+    /* A moving scene, so a capture shows the moment it was taken. */
+    const scene = document.getElementById("scene")
+    const sceneContext = scene.getContext("2d")
+    function drawScene(now) {
+      sceneContext.fillStyle = "#1d2330"
+      sceneContext.fillRect(0, 0, scene.width, scene.height)
+      sceneContext.fillStyle = "#5cb85c"
+      sceneContext.fillRect(500, 220, 60, 60)
+      sceneContext.fillStyle = "#f0ad4e"
+      sceneContext.fillRect(320 + Math.sin(now / 600) * 240, 160 + Math.cos(now / 900) * 100, 40, 40)
+      sceneContext.fillStyle = "#eee"
+      sceneContext.font = "28px system-ui, sans-serif"
+      sceneContext.fillText(`Player: Ada, ${new Date().toLocaleTimeString()}`, 24, 48)
+      requestAnimationFrame(drawScene)
+    }
+    requestAnimationFrame(drawScene)
     setInterval(() => {
       document.getElementById("status").textContent =
         JSON.stringify({ initialized: HintDot.isInitialized, consent: HintDot.consent, optedOut: HintDot.optedOut, status: HintDot.status() }, null, 2)
     }, 500)
+  </script>
+  <script>
+    const { openFeedbackForm, openMarkupEditor } = window.HintDotExamples
+    const preview = document.getElementById("preview")
+    const markupButton = document.getElementById("markup")
+    let picture = null
+    let markup = null
+    function show(canvas, text) {
+      preview.replaceChildren(canvas ?? text)
+    }
+    function copyOf(canvas) {
+      const copy = Object.assign(document.createElement("canvas"), { width: canvas.width, height: canvas.height })
+      copy.getContext("2d").drawImage(canvas, 0, 0)
+      return copy
+    }
+    document.getElementById("capture").onclick = () => {
+      if (!HintDot.isInitialized) {
+        HintDot.captureFeedbackScreenshot()
+        show(null, "press HintDot.init first: see the log")
+        return
+      }
+      picture = HintDot.captureFeedbackScreenshot()
+      markup = null
+      markupButton.disabled = !picture
+      show(picture && copyOf(picture), "no picture taken: see the log")
+    }
+    markupButton.onclick = () => {
+      markup ??= HintDot.HintDotScreenshotMarkup.create(picture)
+      if (markup) openMarkupEditor(HintDot, markup, () => show(copyOf(markup.canvas)))
+    }
+    document.getElementById("drop").onclick = () => {
+      HintDot.setFeedbackScreenshot(null)
+      picture = markup = null
+      markupButton.disabled = true
+      show(null, "no screenshot kept")
+    }
+    document.getElementById("send").onclick = () => {
+      HintDot.sendFeedback(document.getElementById("message").value, document.getElementById("category").value || null,
+        { screen: "playground" }, document.getElementById("details").checked, document.getElementById("attach").checked)
+      /* The send takes the kept picture, sent or not. */
+      picture = markup = null
+      markupButton.disabled = true
+      show(null, "no screenshot kept")
+    }
+    document.getElementById("form").onclick = () => {
+      openFeedbackForm(HintDot, { preview: HintDot.captureFeedbackScreenshot(), props: { screen: "playground" } })
+    }
   </script>
 </body>
 </html>

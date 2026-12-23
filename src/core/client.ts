@@ -8,6 +8,8 @@ import type { Log } from "./host"
 import { anonymousWeekOf, keyHash, uuidV7 } from "./ids"
 import { EventQueue } from "./queue"
 import { EventRules, checkEvent, cut, type Props } from "./rules"
+import { screenshotProblem } from "./screenshot"
+import { ScreenshotUploads } from "./screenshotUploads"
 import { SESSION_TIMEOUT_MS, SessionTracker, type SessionOwner, type SessionSnapshot } from "./session"
 import { noQuery, onlyExtensions, parseStack, shortLines } from "./stack"
 import { StateStore, freshState, type HintDotConsent, type SdkState } from "./state"
@@ -18,6 +20,8 @@ export interface HintDotStatus {
   queued: number
   /** The last send attempt, a running backoff and a stop. */
   sending: SendState
+  /** Feedback screenshots waiting to be uploaded. */
+  screenshots: number
 }
 
 /** The kind of a console line, for {@link HintDotClient.reportLog}. */
@@ -72,6 +76,9 @@ export class HintDotClient {
   private readonly store: StateStore
   private readonly queue: EventQueue
   private readonly dispatcher: Dispatcher
+  private readonly screenshots: ScreenshotUploads
+  /* The picture keepScreenshot took for the next message, null when none. */
+  private keptScreenshot: Uint8Array | null = null
   private readonly tracker = new SessionTracker()
   private readonly errors = new ErrorFilter()
   /* Warnings and other console lines have caps of their own, so they never crowd out the errors. */
@@ -105,14 +112,21 @@ export class HintDotClient {
     const prefix = `hintdot.${keyHash(config.apiKey)}.`
     this.store = new StateStore(host.store, prefix, this.log)
     this.queue = new EventQueue(host.store, prefix, host.clock, this.log, host.random)
+    const endpoint = config.endpoint.replace(/\/+$/, "")
+    this.screenshots = new ScreenshotUploads(endpoint, config.apiKey, host.transport, host.pictures, host.clock,
+      host.isOnline, this.log, host.random, (message) => this.info(message))
     this.dispatcher = new Dispatcher(this.queue, host.transport, host.clock, host.isOnline, host.lock, this.log,
       host.random, {
-        url: config.endpoint.replace(/\/+$/, "") + INGEST_PATH,
+        url: endpoint + INGEST_PATH,
         apiKey: config.apiKey,
         sdk: config.sdk,
         intervalMs: config.debug ? DEBUG_SEND_INTERVAL_MS : SEND_INTERVAL_MS,
         verbose: config.verboseLog,
         dataEpoch: (epoch) => this.onDataEpoch(epoch),
+        dataEpochChanged: (epoch, refused) => this.onDataEpochChanged(epoch, refused),
+        knownDataEpoch: () => (this.collecting ? this.state.dataEpoch : null),
+        stored: (lines, refused) => this.screenshots.stored(lines, refused),
+        dropped: (lines) => this.screenshots.dropped(lines),
       })
   }
 
@@ -133,7 +147,7 @@ export class HintDotClient {
 
   /** What is queued and how sending goes. Reads the storage: a few times a second at most. */
   status(): HintDotStatus {
-    return { queued: this.queue.count(), sending: this.dispatcher.state }
+    return { queued: this.queue.count(), sending: this.dispatcher.state, screenshots: this.screenshots.count }
   }
 
   /** Loads the stored state and, unless nothing is collected, starts a session. Idempotent. */
@@ -141,8 +155,10 @@ export class HintDotClient {
     if (this.started) return
     this.started = true
     this.state = this.store.load()
+    void this.screenshots.load()
     if (!this.collecting) {
       this.queue.clear()
+      this.screenshots.clear()
       this.forget(this.state)
       return
     }
@@ -241,12 +257,27 @@ export class HintDotClient {
    * ticks it. On, the message carries the game's last console lines ({@link addLogLine}), every absolute path cut to
    * its file name. Without consent it also adds the game's version, platform and engine.
    *
+   * `attachScreenshot` sends the picture {@link keepScreenshot} took with the message, in a request of its own once the
+   * server stored the message: when the player chose to attach it. Every call drops the kept picture, sent or not.
+   * Without consent the picture lives in memory only, as the message does.
+   *
    * Checked here, each with a warning: a text that is not a string, empty or blank is not sent, one over 4,096
-   * characters is sent cut, a category other than `bug` or `other` is left out, properties that break the rules are
-   * left out, and more than 5 messages a minute are dropped.
+   * characters is sent cut, a category other than `bug`, `idea` or `other` is left out, properties that break the rules are
+   * left out, and more than 5 messages a minute are dropped. A picture the server would refuse is not sent, and the
+   * message still goes.
    */
-  sendFeedback(text: unknown, category?: unknown, props?: unknown, attachDetails = false): void {
+  sendFeedback(text: unknown, category?: unknown, props?: unknown, attachDetails = false, attachScreenshot = false): void {
     if (!this.open) return
+    let screenshot = this.keptScreenshot
+    this.keptScreenshot = null
+    if (!attachScreenshot) screenshot = null
+    else if (screenshot) {
+      const refused = screenshotProblem(screenshot)
+      if (refused) {
+        this.log.warn(refused)
+        screenshot = null
+      }
+    }
     const message = feedbackText(text)
     if (!message) {
       this.log.warn("A feedback message without text is not sent.")
@@ -255,7 +286,7 @@ export class HintDotClient {
     if (message.cut) this.log.warn(`A feedback message is longer than ${FeedbackRules.maxTextLength} characters: it is sent cut.`)
     let kind: FeedbackCategory | null = null
     if (isCategory(category)) kind = category ?? null
-    else this.log.warn(`Feedback category '${String(category)}' is not one of 'bug' and 'other': the message is sent without a category.`)
+    else this.log.warn(`Feedback category '${String(category)}' is not one of 'bug', 'idea' and 'other': the message is sent without a category.`)
     const now = this.host.clock.now()
     if (!admitFeedback(this.feedbackSent, now)) {
       if (!this.feedbackLimitWarned) this.log.warn(`More than ${FeedbackRules.maxPerMinute} feedback messages in a minute: further ones are dropped.`)
@@ -266,15 +297,17 @@ export class HintDotClient {
     const clean = feedbackProps(kind, props)
     if (clean.problem) this.log.warn(clean.problem)
     const log = attachDetails ? this.logTail.text() : ""
+    let eventId: string
     if (this.collecting) {
       this.wake(now)
       this.ensureSession(now)
       const current = this.tracker.current!
-      this.emit(FeedbackRules.eventName, clean.props, now, current.id, this.tracker.nextSeq(), "", [], null,
+      eventId = this.emit(FeedbackRules.eventName, clean.props, now, current.id, this.tracker.nextSeq(), "", [], null,
         this.owner(), { log, text: message.text })
     } else {
+      eventId = uuidV7(now, this.host.random)
       this.dispatcher.hold(eventJson({
-        eventId: uuidV7(now, this.host.random),
+        eventId,
         name: FeedbackRules.eventName,
         clientTime: now,
         installId: null,
@@ -294,7 +327,18 @@ export class HintDotClient {
       }))
       this.info("Holding a feedback message sent without consent.")
     }
+    /* Without consent the message lives in memory only, and so does its picture. */
+    if (screenshot) this.screenshots.add(eventId, screenshot, this.collecting)
     this.dispatcher.flush()
+  }
+
+  /**
+   * Keeps `jpeg`, the picture the browser layer took when the player opened the feedback form, for the next
+   * {@link sendFeedback} with `attachScreenshot`. A new picture replaces the kept one, and null drops it (a capture
+   * that failed). Kept in memory only until that call. Not copied: do not change it afterwards.
+   */
+  keepScreenshot(jpeg: Uint8Array | null): void {
+    this.keptScreenshot = jpeg
   }
 
   /**
@@ -328,6 +372,7 @@ export class HintDotClient {
       /* Refused or withdrawn: nothing queued leaves the device, and nothing more is collected. */
       this.stopCollecting()
       this.queue.clear()
+      this.screenshots.clear()
       this.state = { ...freshState(), consent: "denied", version: this.state.version, build: this.state.build }
       this.store.saveAnswers(this.state)
       this.store.save(this.state)
@@ -355,6 +400,7 @@ export class HintDotClient {
     if (optedOut) {
       this.stopCollecting()
       this.queue.clear()
+      this.screenshots.clear()
       this.state = { ...freshState(), optedOut: true, version: this.state.version, build: this.state.build }
       this.store.saveAnswers(this.state)
       this.store.save(this.state)
@@ -370,8 +416,9 @@ export class HintDotClient {
    * Another tab of the game wrote the shared state. An opt-out or a "no" there stops this tab too, without
    * clearing again. A "yes" there, before any answer or after a "no", or an opt-in, starts a session here under
    * the install id that tab made. Otherwise the level counts and the
-   * session count are taken as the larger of the two, except that counts of another data epoch than the stored
-   * one give way to the stored: that tab heard of a deletion of the app's data.
+   * session count are taken as the larger of the two, except after another data epoch than this tab's: that tab
+   * heard of a deletion of the app's data, so the counts and the first_launch mark it cleared give way to the
+   * stored, and this tab's session, whose start went with the data, ends without a session_end.
    */
   syncState(): void {
     if (!this.open) return
@@ -381,6 +428,7 @@ export class HintDotClient {
     if (wasCollecting && !nowCollecting) {
       this.stopCollecting()
       this.queue.clear()
+      this.screenshots.clear()
       this.forget(stored)
       return
     }
@@ -394,17 +442,22 @@ export class HintDotClient {
       return
     }
     if (stored.dataEpoch !== null && this.state.dataEpoch !== null && stored.dataEpoch !== this.state.dataEpoch) {
-      /* The other tab heard of a deletion of the app's data and cleared the counts: they are not merged back. */
+      /* The other tab heard of a deletion of the app's data and cleared what it held: not merged back. */
       this.state.levels = stored.levels
-    } else for (const [level, count] of Object.entries(stored.levels)) {
-      const mine = this.state.levels[level]
-      this.state.levels[level] = mine
-        ? { starts: Math.max(mine.starts, count.starts), passes: Math.max(mine.passes, count.passes) }
-        : count
+      this.state.sessionCount = stored.sessionCount
+      this.state.firstLaunchSent = stored.firstLaunchSent
+      this.dropSession()
+    } else {
+      for (const [level, count] of Object.entries(stored.levels)) {
+        const mine = this.state.levels[level]
+        this.state.levels[level] = mine
+          ? { starts: Math.max(mine.starts, count.starts), passes: Math.max(mine.passes, count.passes) }
+          : count
+      }
+      this.state.sessionCount = Math.max(this.state.sessionCount, stored.sessionCount)
+      this.state.firstLaunchSent = this.state.firstLaunchSent || stored.firstLaunchSent
     }
     if (stored.dataEpoch !== null) this.state.dataEpoch = stored.dataEpoch
-    this.state.sessionCount = Math.max(this.state.sessionCount, stored.sessionCount)
-    this.state.firstLaunchSent = this.state.firstLaunchSent || stored.firstLaunchSent
     if (stored.anonId && stored.anonWeek && (!this.state.anonWeek || stored.anonWeek >= this.state.anonWeek)) {
       this.state.anonId = stored.anonId
       this.state.anonWeek = stored.anonWeek
@@ -419,11 +472,16 @@ export class HintDotClient {
    */
   async tick(): Promise<void> {
     if (!this.open) return
-    /* Not collecting: only a message held in memory (sendFeedback) may go. */
-    if (!this.collecting) return this.dispatcher.tick(true)
+    /* Not collecting: only a message held in memory (sendFeedback) may go, with its picture. */
+    if (!this.collecting) {
+      await this.dispatcher.tick(true)
+      return this.screenshots.tick()
+    }
     const now = this.host.clock.now()
     const quietSince = this.tracker.advance(now)
     if (quietSince !== null) this.endSession("timeout", quietSince)
+    /* Played with no session open: the app's data was deleted on the server and its session went with it. */
+    if (this.tracker.active && !this.tracker.current) this.startSession(now)
     if (this.tracker.current && now - this.lastSave >= SAVE_INTERVAL_MS) this.saveSession(now)
     /* Offline, a heartbeat would only arrive late, when it says nothing about now. */
     if (this.tracker.active && this.tracker.current && now - this.lastEmit >= HEARTBEAT_INTERVAL_MS
@@ -432,6 +490,7 @@ export class HintDotClient {
     }
     this.queue.persist()
     await this.dispatcher.tick()
+    await this.screenshots.tick()
   }
 
   /**
@@ -548,6 +607,7 @@ export class HintDotClient {
       if (!this.tracker.active) {
         this.dispatcher.flush()
         await this.dispatcher.tick(true)
+        await this.screenshots.tick()
       }
       return
     }
@@ -576,10 +636,6 @@ export class HintDotClient {
 
   private begin(now: number): void {
     this.startSession(now)
-    if (this.state.installId && !this.state.firstLaunchSent) {
-      this.trackLocked("first_launch", {}, now)
-      this.state.firstLaunchSent = true
-    }
     const newVersion = this.state.version !== null && this.state.version !== this.config.appVersion
     const newBuild = this.state.version !== null
       && !!this.state.build && !!this.config.build && this.state.build !== this.config.build
@@ -655,19 +711,59 @@ export class HintDotClient {
 
   /*
    * The server named the app's data epoch. Another than the kept one means the app's data was deleted there, so
-   * the level counts start again, as for a new install. The first one an install learns is only kept: whether a
-   * deletion came before cannot be told. Not collecting, nothing is kept: the answer was to a message sent without
-   * consent, or came after a "no" or an opt-out.
+   * what the device keeps because the server had it goes: the level counts, the session count, the first_launch
+   * mark and the open session, whose session_start is gone (no session_end, it would be a row with no start). The
+   * next session starts at the next tick, event or return to the page, as the install's first. The install id,
+   * consent and version stay. The first epoch an install learns is only kept: whether a deletion came before cannot
+   * be told. Not collecting, nothing is kept: the answer was to a message sent without consent, or came after a "no"
+   * or an opt-out.
    */
   private onDataEpoch(epoch: number): void {
     if (!this.collecting || this.state.dataEpoch === epoch) return
-    if (this.state.dataEpoch !== null && Object.keys(this.state.levels).length > 0) {
-      this.state.levels = {}
-      this.levelsFullWarned = false
-      this.info("The app's data was deleted on the server: the level counts start again.")
-    }
+    if (this.state.dataEpoch !== null) this.startAgain()
     this.state.dataEpoch = epoch
     this.save()
+  }
+
+  /*
+   * The server refused a batch made for the kept data epoch (409 DATA_EPOCH_CHANGED), as the app's data was deleted
+   * there, and `refused` holds its lines. Everything queued was made for that data too, so it goes, and the install
+   * starts again from the new epoch. The players' messages stay, those of the refused batch first: one may have been
+   * written offline after the deletion, and the server, judging each by its time, drops the others. A batch built
+   * before the new epoch was kept is refused too: its messages are queued again and nothing else changes.
+   */
+  private onDataEpochChanged(epoch: number, refused: readonly string[]): void {
+    if (!this.collecting) return
+    if (this.state.dataEpoch === epoch) {
+      for (const line of refused.filter(isMessage)) this.queue.append(line)
+      return
+    }
+    this.startAgain()
+    const kept = new Set<string>()
+    this.queue.clearKeeping((line) => {
+      const id = messageId(line)
+      if (id !== null) kept.add(id)
+      return id !== null
+    }, refused)
+    this.screenshots.clearExcept(kept)
+    this.state.dataEpoch = epoch
+    this.save()
+  }
+
+  /* What the device keeps because the server had it goes, as onDataEpoch says. */
+  private startAgain(): void {
+    this.state.levels = {}
+    this.levelsFullWarned = false
+    this.state.firstLaunchSent = false
+    this.state.sessionCount = 0
+    this.dropSession()
+    this.info("The app's data was deleted on the server: the next session starts as the install's first.")
+  }
+
+  /* Ends the open session without a session_end: its start went with the app's data. */
+  private dropSession(): void {
+    this.tracker.end()
+    this.store.saveSession(this.host.tabId, null)
   }
 
   private queueFault(name: string, type: string, message: string, stack: string, filter: ErrorFilter,
@@ -729,6 +825,15 @@ export class HintDotClient {
     const current = this.tracker.current!
     this.emit("session_start", check.props ?? {}, now, current.id, this.tracker.nextSeq())
     this.saveSession(now)
+    /*
+     * At the install's first session, or its first since the app's data was deleted (onDataEpoch). Marked sent only
+     * after the session is stored: a closed tab between the two sends it again in session 2, never loses it.
+     */
+    if (this.state.installId && !this.state.firstLaunchSent) {
+      this.emit("first_launch", {}, now, current.id, this.tracker.nextSeq())
+      this.state.firstLaunchSent = true
+      this.save()
+    }
   }
 
   private readDevice(): Record<string, unknown> {
@@ -789,7 +894,7 @@ export class HintDotClient {
 
   private emit(name: string, props: Props, at: number, sessionId: string, seq: number, stack = "",
     frames: StackFrame[] = [], dataEpoch: number | null = null, owner: SessionOwner = this.owner(),
-    message: { log: string; text: string } | null = null): void {
+    message: { log: string; text: string } | null = null): string {
     const e: HintDotEvent = {
       eventId: uuidV7(this.host.clock.now(), this.host.random),
       name,
@@ -813,6 +918,7 @@ export class HintDotClient {
     this.lastEmit = this.host.clock.now()
     this.queue.append(eventJson(e))
     this.info(`Queued "${name}".`)
+    return e.eventId
   }
 
   /*
@@ -855,4 +961,21 @@ function sessionEndProps(ended: SessionSnapshot, at: number, reason: string): Pr
   addFrameProps(ended.frameSeconds, props)
   if (ended.quality) props.quality = ended.quality
   return props
+}
+
+/* True for a queued line of a player's message ({@link FeedbackRules.eventName}). */
+function isMessage(line: string): boolean {
+  return messageId(line) !== null
+}
+
+/* The event id of a queued line of a player's message, null for any other line. */
+function messageId(line: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(line)
+    if (typeof parsed !== "object" || parsed === null) return null
+    const { name, event_id: id } = parsed as { name?: unknown; event_id?: unknown }
+    return name === FeedbackRules.eventName && typeof id === "string" ? id : null
+  } catch {
+    return null
+  }
 }

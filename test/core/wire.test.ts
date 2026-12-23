@@ -39,6 +39,7 @@ function client(overrides: Partial<ClientConfig>) {
     clock,
     transport,
     store: new FakeStore(),
+    pictures: null,
     log: new TestLog(),
     random: seeded(7),
     isOnline: () => true,

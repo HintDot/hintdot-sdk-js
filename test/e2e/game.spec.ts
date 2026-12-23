@@ -177,3 +177,142 @@ test("two tabs play two sessions, and no event arrives twice", async ({ page, co
   expect(new Set(ids).size).toBe(ids.length)
   expect(events.some((e) => e.name === "session_end"), "neither live session was ended").toBe(false)
 })
+
+type Shot = { eventId: string; key: string; type: string; size: number; head: number[] }
+
+async function screenshots(page: Page): Promise<Shot[]> {
+  return (await page.request.get(`${SERVER}/__screenshots?key=${key}`)).json() as Promise<Shot[]>
+}
+
+/* Opens the game's feedback form with the button and types the message. */
+async function report(game: Frame, text: string): Promise<void> {
+  await game.click("#report")
+  await game.waitForSelector(".hdf-shot canvas")
+  await game.fill(".hdf-form textarea", text)
+}
+
+/* Drags the mouse over the markup editor's picture, between two points given as shares of its size. */
+async function drag(page: Page, game: Frame, from: [number, number], to: [number, number]): Promise<void> {
+  const box = (await (await game.waitForSelector(".hdf-editor canvas")).boundingBox())!
+  await page.mouse.move(box.x + box.width * from[0], box.y + box.height * from[1])
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * to[0], box.y + box.height * to[1], { steps: 8 })
+  await page.mouse.up()
+}
+
+/* Scenario P11, P13: the browser's own capture of the game's canvas, uploaded after its message. */
+test("the game's Report a problem button sends the message, then its screenshot", async ({ page }) => {
+  const game = await openGame(page)
+  await game.click("#yes")
+  await waitFor(page, (e) => e.some((x) => x.name === "first_launch"))
+  await report(game, "The enemy walked through the wall")
+  await game.click(".hdf-form button[type=submit]")
+
+  const events = await waitFor(page, (e) => e.some((x) => x.name === "feedback"))
+  const message = events.find((e) => e.name === "feedback")!
+  expect(message.props).toEqual({ level: 1, category: "bug" })
+  await expect.poll(() => screenshots(page), { timeout: 15_000 }).toEqual([
+    { eventId: message.event_id, key, type: "image/jpeg", size: expect.any(Number), head: [0xff, 0xd8, 0xff] },
+  ])
+})
+
+/* Scenario P19, P22: the marks are burned into the picture that is sent. */
+test("a pen stroke and a hiding box drawn on the screenshot are in the picture sent", async ({ page }) => {
+  const game = await openGame(page)
+  await game.click("#yes")
+  await report(game, "Look here")
+  await game.click("text=Mark up")
+  await drag(page, game, [0.2, 0.5], [0.8, 0.5])
+  await game.click(".hdf-editor >> text=Hide")
+  await drag(page, game, [0.05, 0.7], [0.3, 0.95])
+  await game.click(".hdf-editor >> text=Done")
+  await game.click(".hdf-form button[type=submit]")
+
+  const events = await waitFor(page, (e) => e.some((x) => x.name === "feedback"))
+  const id = events.find((e) => e.name === "feedback")!.event_id
+  await expect.poll(async () => (await screenshots(page)).length, { timeout: 15_000 }).toBe(1)
+  const [stroke, hidden, untouched] = await page.evaluate(async (url) => {
+    const bitmap = await createImageBitmap(await (await fetch(url)).blob())
+    const canvas = Object.assign(document.createElement("canvas"), { width: bitmap.width, height: bitmap.height })
+    const context = canvas.getContext("2d")!
+    context.drawImage(bitmap, 0, 0)
+    const at = (x: number, y: number) => [...context.getImageData(Math.round(bitmap.width * x), Math.round(bitmap.height * y), 1, 1).data]
+    return [at(0.5, 0.5), at(0.17, 0.82), at(0.6, 0.85)]
+  }, `${SERVER}/__screenshot?id=${id}`)
+  expect(stroke![0], "the pen's red").toBeGreaterThan(180)
+  expect(stroke![1]).toBeLessThan(120)
+  expect(Math.max(...hidden!.slice(0, 3)), "the box's black").toBeLessThan(20)
+  expect(untouched![2], "the game's own background around them").toBeGreaterThan(35)
+})
+
+/* Scenario P15: with consent a picture the service did not take waits in IndexedDB for the next visit. */
+test("a screenshot the service could not take goes with the next visit", async ({ page }) => {
+  const game = await openGame(page)
+  await game.click("#yes")
+  await page.request.post(`${SERVER}/__answer?status=503&kind=screenshot`)
+  try {
+    await report(game, "Sent while the service was down")
+    await game.click(".hdf-form button[type=submit]")
+    const events = await waitFor(page, (e) => e.some((x) => x.name === "feedback"))
+    const id = events.find((e) => e.name === "feedback")!.event_id
+    await page.waitForTimeout(1500)
+    expect(await screenshots(page)).toEqual([])
+
+    await page.request.post(`${SERVER}/__answer?status=201&kind=screenshot`)
+    await page.reload()
+    await expect.poll(async () => (await screenshots(page)).map((s) => s.eventId), { timeout: 15_000 }).toEqual([id])
+  } finally {
+    await page.request.post(`${SERVER}/__answer?status=201&kind=screenshot`)
+  }
+})
+
+/* An example's page opened from disk, as a developer double-clicks it, sending to the stub server. */
+function fromDisk(example: string): string {
+  const file = new URL(`../../examples/${example}/index.html`, import.meta.url).href
+  return `${file}?key=${key}&endpoint=http://127.0.0.1:4100`
+}
+
+/* The playground opened from disk: the shared form is a plain script, which a file:// page loads. */
+test("the playground opened from disk takes a screenshot and sends it with the message", async ({ page }) => {
+  await page.goto(fromDisk("playground"))
+  await page.click("#init")
+  await page.click("#capture")
+  await expect(page.locator("#preview canvas")).toBeVisible()
+  await page.click("#send")
+  const events = await waitFor(page, (e) => e.some((x) => x.name === "feedback"))
+  const id = events.find((e) => e.name === "feedback")!.event_id
+  await expect.poll(async () => (await screenshots(page)).map((s) => s.eventId), { timeout: 15_000 }).toEqual([id])
+})
+
+/* The canvas game opened from disk: its note, and the feedback form from the button. */
+test("the canvas game opened from disk shows its note and opens the feedback form", async ({ page }) => {
+  await page.goto(fromDisk("canvas"))
+  await expect(page.locator("#setup")).toContainText("Sending to http://127.0.0.1:4100")
+  await page.click("#yes")
+  await page.click("#report")
+  await expect(page.locator(".hdf-shot canvas")).toBeVisible()
+})
+
+/* The playground opened with nothing says at the top why nothing will arrive, and with a key where events go. */
+test("the playground's note says why nothing will arrive without a key, and where events go with one", async ({ page }) => {
+  await page.goto(new URL("../../examples/playground/index.html", import.meta.url).href)
+  await expect(page.locator("#setup")).toContainText("No app key: nothing will arrive.")
+  await page.fill("#key", "hd_test")
+  await expect(page.locator("#setup")).toContainText("Events go to https://api.hintdot.com")
+  await page.fill("#endpoint", "http://127.0.0.1:4100")
+  await expect(page.locator("#setup")).toContainText("Events go to http://127.0.0.1:4100")
+  await expect(page.locator("#setup"), "the instructions stay").toContainText("Setup page of a Game app")
+  await expect(page.locator("#setup a")).toHaveAttribute("href", "http://127.0.0.1:4100/__events")
+  await page.click("#setup [data-copy='hd_test']")
+  await expect(page.locator("#setup [data-copy='hd_test']")).toHaveAttribute("title", "Copied")
+  await page.click("#setup [data-copy='http://127.0.0.1:4100']")
+  await expect(page.locator("#setup [data-copy='http://127.0.0.1:4100']")).toHaveAttribute("title", "Copied")
+})
+
+/* The SDK's warnings reach the playground's Log, such as a capture before init. */
+test("the playground's log shows the SDK's warning for a capture before init", async ({ page }) => {
+  await page.goto(fromDisk("playground"))
+  await page.click("#capture")
+  await expect(page.locator("#preview")).toContainText("press HintDot.init first")
+  await expect(page.locator("#log")).toContainText("[HintDot] HintDot.captureFeedbackScreenshot was called before HintDot.init")
+})

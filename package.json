@@ -5,7 +5,9 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./examples/shared/*.js"
+  ],
   "main": "./dist/hintdot.esm.js",
   "module": "./dist/hintdot.esm.js",
   "types": "./dist/types/index.d.ts",

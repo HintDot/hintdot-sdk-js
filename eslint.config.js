@@ -8,7 +8,7 @@ export default tseslint.config(
   ...tseslint.configs.strict,
   {
     files: ["scripts/**/*.mjs", "test/e2e/**/*.mjs"],
-    languageOptions: { globals: { URL: "readonly", process: "readonly", console: "readonly", window: "readonly" } },
+    languageOptions: { globals: { URL: "readonly", process: "readonly", console: "readonly", window: "readonly", Buffer: "readonly" } },
   },
   {
     /* The game code the stack fixtures are captured from: its errors are on purpose. */
@@ -22,6 +22,7 @@ export default tseslint.config(
       globals: {
         document: "readonly", location: "readonly", URLSearchParams: "readonly",
         setInterval: "readonly", clearInterval: "readonly", setTimeout: "readonly", clearTimeout: "readonly",
+        innerWidth: "readonly", innerHeight: "readonly", window: "readonly",
       },
     },
   },

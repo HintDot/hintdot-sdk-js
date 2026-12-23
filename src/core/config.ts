@@ -1,5 +1,5 @@
 import type { SendLock } from "./dispatcher"
-import type { Clock, KeyValueStore, Log, RandomSource, Transport } from "./host"
+import type { Clock, KeyValueStore, Log, PictureStore, RandomSource, Transport } from "./host"
 
 /**
  * How the SDK identifies the player.
@@ -66,6 +66,8 @@ export interface ClientHost {
   transport: Transport
   /** Where the state and the queue are kept, shared with the game's other tabs. */
   store: KeyValueStore
+  /** Where feedback screenshots wait for their upload across page loads. Null: in memory only. */
+  pictures: PictureStore | null
   log: Log
   random: RandomSource
   /** False while the device has no network at all. */

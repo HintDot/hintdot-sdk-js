@@ -180,6 +180,19 @@ export class EventQueue {
     for (const key of this.store.keys(this.prefix)) this.store.remove(key)
   }
 
+  /**
+   * Deletes every queued event as {@link clear} does, then queues again, in their order, the lines `keep` accepts:
+   * first those of `older` (lines already taken out of the queue, older than all it holds, as a refused batch), then
+   * every tab's stored batches, then this tab's buffer.
+   */
+  clearKeeping(keep: (line: string) => boolean, older: readonly string[]): void {
+    const kept = older.filter(keep)
+    for (const key of this.sortedKeys()) kept.push(...(this.read(key) ?? []).filter(keep))
+    kept.push(...this.pending.filter(keep))
+    this.clear()
+    for (const line of kept) this.append(line)
+  }
+
   /** True when a stored batch waits to be sent. */
   hasStored(): boolean {
     return this.store.keys(this.prefix).length > 0

@@ -32,6 +32,11 @@ export interface Transport {
   /** Posts `body` (JSON) to `url`. */
   post(url: string, body: string): Promise<HttpResult>
   /**
+   * Posts `jpeg` to `url` as `image/jpeg`, the key in the `X-Api-Key` header: a feedback message's screenshot. The
+   * header makes it a request the browser checks first (CORS preflight), which the service answers.
+   */
+  postJpeg(url: string, apiKey: string, jpeg: Uint8Array): Promise<HttpResult>
+  /**
    * Hands `body` to the browser to send after the page is gone, without an answer (`sendBeacon`). True when
    * the browser took it. Absent where there is no such thing.
    */
@@ -61,6 +66,28 @@ export interface KeyValueStore {
   remove(key: string): void
   /** Every key that starts with `prefix`, in no particular order. */
   keys(prefix: string): string[]
+}
+
+/** A feedback screenshot kept for its upload: the JPEG and whether its message was stored by the server. */
+export interface StoredPicture {
+  jpeg: Uint8Array
+  ready: boolean
+}
+
+/**
+ * Where feedback screenshots wait for their upload across page loads, IndexedDB in the browser: `localStorage`
+ * holds only text and its few megabytes are shared with the game's own saves. Keyed by the message's event id,
+ * and shared by the game's tabs. Never rejects: a failure resolves as nothing written or nothing found.
+ */
+export interface PictureStore {
+  /** Writes `picture` under `id`. False when it could not be written (the quota is full, storage is off). */
+  put(id: string, picture: StoredPicture): Promise<boolean>
+  /** The picture under `id`, or null when there is none or it cannot be read. */
+  get(id: string): Promise<StoredPicture | null>
+  /** Deletes `id`. A missing one is ignored. */
+  remove(id: string): Promise<void>
+  /** Every id kept, in no particular order. */
+  ids(): Promise<string[]>
 }
 
 /** A random number source: a float in [0, 1). */

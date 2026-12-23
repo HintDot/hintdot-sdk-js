@@ -15,6 +15,24 @@ describe("the fetch transport", () => {
     expect(await fetchTransport.post("https://x.test", "{}")).toEqual({ status: 0 })
   })
 
+  /* Scenario P13: a screenshot goes as a JPEG with the key in a header, never with keepalive. */
+  it("posts a screenshot as image/jpeg with the key in X-Api-Key", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ status: 503, text: async () => "", headers: { get: () => "60" } }))
+    vi.stubGlobal("fetch", fetchMock)
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])
+    expect(await fetchTransport.postJpeg("https://x.test/v1/feedback/1/screenshot", "hd_key", jpeg))
+      .toEqual({ status: 503, retryAfterMs: 60_000 })
+    const init = fetchMock.mock.calls[0]![1] as RequestInit
+    expect(init.headers).toEqual({ "Content-Type": "image/jpeg", "X-Api-Key": "hd_key" })
+    expect(init.keepalive, "over keepalive's 64 KB: it waits for the next visit instead").toBeUndefined()
+    expect([...new Uint8Array(await (init.body as Blob).arrayBuffer())]).toEqual([...jpeg])
+
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new TypeError("Failed to fetch")
+    }))
+    expect(await fetchTransport.postJpeg("https://x.test", "hd_key", jpeg)).toEqual({ status: 0 })
+  })
+
   it("reads Retry-After as seconds or a date", () => {
     expect(retryAfterMs("30")).toBe(30_000)
     expect(retryAfterMs("Wed, 09 Dec 2026 12:01:00 GMT", Date.UTC(2026, 11, 9, 12, 0, 0))).toBe(60_000)

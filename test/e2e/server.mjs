@@ -2,7 +2,9 @@
  * The end-to-end tests' server: the repository's files on two origins, so a game can run in an iframe of
  * another site as on itch.io (the portal page on PORTAL, the game on GAME), and a stub of HintDot's ingestion
  * endpoint that keeps every batch. GET /__events gives the events received (?key=hd_... only those sent with that
- * API key), POST /__reset forgets them, POST /__answer?status=503 sets the status of the next answers.
+ * API key), POST /__reset forgets them, POST /__answer?status=503 sets the status of the next answers. Feedback
+ * screenshots (POST /v1/feedback/{id}/screenshot) are kept too: GET /__screenshots?key=hd_... lists them, GET
+ * /__screenshot?id=... gives one's JPEG, POST /__answer?status=503&kind=screenshot sets their answers' status.
  */
 import { createServer } from "node:http"
 import { readFile } from "node:fs/promises"
@@ -15,6 +17,8 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/ja
 
 let events = []
 let status = 202
+let screenshots = []
+let screenshotStatus = 201
 
 function cors(response) {
   response.setHeader("Access-Control-Allow-Origin", "*")
@@ -32,6 +36,26 @@ async function handle(request, response) {
     if (status >= 200 && status < 300) events.push(...batch.events.map((e) => ({ ...e, _key: batch.api_key, _sdk: batch.sdk, _origin: request.headers.origin })))
     return response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify({ success: status < 300 }))
   }
+  const upload = /^\/v1\/feedback\/([^/]+)\/screenshot$/.exec(url.pathname)
+  if (upload && request.method === "POST") {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const bytes = Buffer.concat(chunks)
+    if (screenshotStatus >= 200 && screenshotStatus < 300) {
+      screenshots.push({ eventId: upload[1], key: request.headers["x-api-key"], type: request.headers["content-type"], bytes })
+    }
+    return response.writeHead(screenshotStatus).end()
+  }
+  if (url.pathname === "/__screenshots") {
+    const key = url.searchParams.get("key")
+    const chosen = screenshots.filter((s) => !key || s.key === key)
+      .map(({ eventId, key: sentKey, type, bytes }) => ({ eventId, key: sentKey, type, size: bytes.length, head: [...bytes.subarray(0, 3)] }))
+    return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(chosen))
+  }
+  if (url.pathname === "/__screenshot") {
+    const found = screenshots.find((s) => s.eventId === url.searchParams.get("id"))
+    return found ? response.writeHead(200, { "Content-Type": "image/jpeg" }).end(found.bytes) : response.writeHead(404).end()
+  }
   if (url.pathname === "/__events") {
     const key = url.searchParams.get("key")
     const chosen = key ? events.filter((e) => e._key === key) : events
@@ -40,10 +64,13 @@ async function handle(request, response) {
   if (url.pathname === "/__reset") {
     events = []
     status = 202
+    screenshots = []
+    screenshotStatus = 201
     return response.writeHead(204).end()
   }
   if (url.pathname === "/__answer") {
-    status = Number(url.searchParams.get("status")) || 202
+    if (url.searchParams.get("kind") === "screenshot") screenshotStatus = Number(url.searchParams.get("status")) || 201
+    else status = Number(url.searchParams.get("status")) || 202
     return response.writeHead(204).end()
   }
   const path = normalize(join(ROOT, decodeURIComponent(url.pathname)))

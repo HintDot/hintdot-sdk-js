@@ -2,14 +2,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { HintDot as HintDotApi } from "../../src/browser/hintdot"
 
-type Sent = { name: string; props: Record<string, unknown>; install_id?: string; frames?: unknown[] }
+type Sent = { name: string; event_id: string; props: Record<string, unknown>; install_id?: string; frames?: unknown[] }
 
 let fetchMock: ReturnType<typeof vi.fn>
 let HintDot: typeof HintDotApi
 
 /* Every event the page sent, in order. */
 function sent(): Sent[] {
-  return fetchMock.mock.calls.flatMap(([, init]) => (JSON.parse((init as RequestInit).body as string) as { events: Sent[] }).events)
+  return fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/v1/events"))
+    .flatMap(([, init]) => (JSON.parse((init as RequestInit).body as string) as { events: Sent[] }).events)
 }
 
 async function settle(): Promise<void> {
@@ -271,5 +272,120 @@ describe("HintDot in a page", () => {
       { level: "1-1", attempt: 2, passes: 1 },
       { level: "1-1", reason: "fell", attempt: 2, passes: 1 },
     ])
+  })
+})
+
+/* A JPEG header that declares `width` x `height`, with `mark` to tell pictures apart. */
+function jpegBytes(width: number, height: number, mark: number): number[] {
+  return [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, mark, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 0xff,
+    width >> 8, width & 0xff, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9]
+}
+
+/*
+ * jsdom draws nothing: a 2D context that records calls, and a toDataURL that makes a JPEG header of the canvas's size,
+ * marked by its `data-mark` (1 when none). A canvas marked "taint" throws as one holding another site's picture.
+ */
+function fakeCanvas(): { drawn: unknown[][] } {
+  const drawn: unknown[][] = []
+  const context = { fillStyle: "", fillRect() {}, drawImage: (...args: unknown[]) => drawn.push(args) }
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(function (this: HTMLCanvasElement) {
+    if (this.dataset.mark === "taint") throw new DOMException("The canvas has been tainted", "SecurityError")
+    return `data:image/jpeg;base64,${btoa(String.fromCharCode(...jpegBytes(this.width, this.height, Number(this.dataset.mark ?? 1))))}`
+  })
+  return { drawn }
+}
+
+/* A console.warn spy the SDK's log sees: it binds the console when it is imported. */
+async function watchWarnings(): Promise<{ mock: { calls: unknown[][] } }> {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+  vi.resetModules()
+  HintDot = (await import("../../src/browser/hintdot")).HintDot
+  return warn
+}
+
+/* The screenshots the page posted: their address, key and bytes. */
+async function uploads(): Promise<{ url: string; key: string; bytes: number[] }[]> {
+  const calls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/screenshot"))
+  return Promise.all(calls.map(async ([url, init]) => ({
+    url: String(url),
+    key: ((init as RequestInit).headers as Record<string, string>)["X-Api-Key"]!,
+    bytes: [...new Uint8Array(await ((init as RequestInit).body as Blob).arrayBuffer())],
+  })))
+}
+
+describe("feedback screenshots in a page", () => {
+  /* Scenario P11, P13: the browser's capture, scaled, and its upload after the message. */
+  it("a capture of the game's canvas goes after its message, scaled to the long side", async () => {
+    const { drawn } = fakeCanvas()
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous", endpoint: "https://api.example.test" })
+    const game = document.createElement("canvas")
+    game.width = 2560
+    game.height = 1440
+
+    const preview = HintDot.captureFeedbackScreenshot(game)
+    expect(preview && [preview.width, preview.height], "medium: 1280 on the long side").toEqual([1280, 720])
+    expect(drawn[0]![0]).toBe(game)
+    HintDot.sendFeedback("The boss froze", "bug", null, false, true)
+    await settle()
+    await settle()
+
+    const message = sent().find((e) => e.name === "feedback")!
+    expect(await uploads()).toEqual([{
+      url: `https://api.example.test/v1/feedback/${message.event_id}/screenshot`,
+      key: "hd_test",
+      bytes: jpegBytes(1280, 720, 1),
+    }])
+  })
+
+  /* Scenario P17. */
+  it("a page without a canvas takes no picture, and the message goes alone", async () => {
+    const warn = await watchWarnings()
+    expect(HintDot.captureFeedbackScreenshot(), "before init").toBeNull()
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
+    expect(HintDot.captureFeedbackScreenshot()).toBeNull()
+    HintDot.sendFeedback("No canvas here", "bug", null, false, true)
+    await settle()
+    await settle()
+
+    expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
+      "[HintDot] HintDot.captureFeedbackScreenshot was called before HintDot.init: no picture is taken.",
+      "[HintDot] A feedback screenshot was not taken: the page has no canvas.",
+    ])
+    expect(sent().some((e) => e.name === "feedback")).toBe(true)
+    expect(await uploads()).toEqual([])
+  })
+
+  /* Scenario P22. */
+  it("an edited picture replaces the kept one, and the original is not sent", async () => {
+    fakeCanvas()
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
+    const game = document.createElement("canvas")
+    HintDot.captureFeedbackScreenshot(game)
+    const edited = document.createElement("canvas")
+    edited.dataset.mark = "2"
+    HintDot.setFeedbackScreenshot(edited)
+    HintDot.sendFeedback("Marked", "bug", null, false, true)
+    await settle()
+    await settle()
+    expect((await uploads()).map((u) => u.bytes)).toEqual([jpegBytes(300, 150, 2)])
+  })
+
+  /* Scenario P22: null drops the picture, and an edit that cannot be encoded drops it with a warning. */
+  it.each(["null", "taint"])("an edit that is %s drops the picture, never sends the original", async (how) => {
+    fakeCanvas()
+    const warn = await watchWarnings()
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
+    HintDot.captureFeedbackScreenshot(document.createElement("canvas"))
+    const edited = document.createElement("canvas")
+    edited.dataset.mark = "taint"
+    HintDot.setFeedbackScreenshot(how === "null" ? null : edited)
+    HintDot.sendFeedback("Marked", "bug", null, false, true)
+    await settle()
+    await settle()
+
+    expect(await uploads()).toEqual([])
+    expect(sent().some((e) => e.name === "feedback"), "the message still goes").toBe(true)
+    expect(warn.mock.calls.some((c) => String(c[0]).includes("could not be encoded"))).toBe(how === "taint")
   })
 })

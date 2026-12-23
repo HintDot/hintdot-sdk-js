@@ -20,6 +20,7 @@
     <span id="hud">Level 1</span>
     <button id="restart">Restart level</button>
     <button id="boom">Throw an error</button>
+    <button id="report">Report a problem</button>
   </div>
   <canvas id="game" width="720" height="480"></canvas>
   <p>Arrow keys or WASD: reach the green square before the time runs out. Red walls and purple enemies kill.</p>
@@ -33,6 +34,10 @@
 
   <!-- The SDK, shipped in the game's own folder. -->
   <script src="hintdot.min.js"></script>
+  <!-- The examples' shared helpers: plain scripts, not modules, so the game works opened from disk too. -->
+  <script src="../shared/setup-note.js"></script>
+  <script src="../shared/error-toast.js"></script>
+  <script src="../shared/feedback-form.js"></script>
   <script>
     /*
      * The key and the service come from the address for this example (?key=hd_...&endpoint=...).
@@ -95,6 +100,10 @@
     let player
     let elapsed // milliseconds played: a hidden tab does not spend the level's time
     let deadFor // milliseconds left of the death flash, 0 while alive
+    let paused = false // while the feedback form is open
+    let shakeFor = 0 // milliseconds left of the screen shake after a death
+    const SHAKE_MS = 200
+    const SHAKE = 0.01 * WIDTH // the largest offset, as the Phaser example's camera shake
 
     function startLevel(index) {
       level = index
@@ -118,9 +127,12 @@
     function die(reason) {
       HintDot.levelFail(level + 1, reason)
       deadFor = 400
+      shakeFor = SHAKE_MS
     }
 
     function update(delta) {
+      if (paused) return
+      shakeFor = Math.max(0, shakeFor - delta)
       if (deadFor > 0) {
         deadFor -= delta
         if (deadFor <= 0) startLevel(level)
@@ -128,10 +140,10 @@
       }
       elapsed += delta
       const step = SPEED * delta / 1000
-      if (keys.has("ArrowLeft") || keys.has("a")) player.x -= step
-      if (keys.has("ArrowRight") || keys.has("d")) player.x += step
-      if (keys.has("ArrowUp") || keys.has("w")) player.y -= step
-      if (keys.has("ArrowDown") || keys.has("s")) player.y += step
+      if (keys.has("ArrowLeft") || keys.has("KeyA")) player.x -= step
+      if (keys.has("ArrowRight") || keys.has("KeyD")) player.x += step
+      if (keys.has("ArrowUp") || keys.has("KeyW")) player.y -= step
+      if (keys.has("ArrowDown") || keys.has("KeyS")) player.y += step
       player.x = Math.max(0, Math.min(WIDTH - SIZE, player.x))
       player.y = Math.max(0, Math.min(HEIGHT - SIZE, player.y))
       const current = LEVELS[level]
@@ -151,7 +163,9 @@
     }
 
     function draw() {
+      ctx.setTransform(pixels, 0, 0, pixels, 0, 0)
       ctx.clearRect(0, 0, WIDTH, HEIGHT)
+      if (shakeFor > 0) ctx.translate((Math.random() * 2 - 1) * SHAKE, (Math.random() * 2 - 1) * SHAKE)
       const current = LEVELS[level]
       ctx.fillStyle = "#d9534f"
       for (const [x, y, w, h] of current.walls) ctx.fillRect(x, y, w, h)
@@ -172,8 +186,9 @@
       requestAnimationFrame(loop)
     }
 
-    addEventListener("keydown", (e) => keys.add(e.key))
-    addEventListener("keyup", (e) => keys.delete(e.key))
+    /* The physical key, not the character: WASD works in any keyboard layout and with Caps Lock. */
+    addEventListener("keydown", (e) => keys.add(e.code))
+    addEventListener("keyup", (e) => keys.delete(e.code))
     document.getElementById("restart").onclick = () => startLevel(level)
     document.getElementById("boom").onclick = () => {
       /* An uncaught error in the game's own code: reported with its stack. */
@@ -184,13 +199,25 @@
       startLevel(0)
       requestAnimationFrame(loop)
     }
+    /* The feedback form pauses the game, and the player starts again without a key held from before. */
+    function pause(on) {
+      paused = on
+      keys.clear()
+    }
     if (consent.hidden) play()
   </script>
-  <script type="module">
-    import { showErrorToasts } from "../shared/error-toast.js"
-    import { showSetupNote } from "../shared/setup-note.js"
-    showSetupNote(document.getElementById("setup"), HintDot)
-    showErrorToasts(document.getElementById("boom"), HintDot)
+  <script>
+    HintDotExamples.showSetupNote(document.getElementById("setup"), HintDot)
+    HintDotExamples.showErrorToasts(document.getElementById("boom"), HintDot)
+    /*
+     * The screenshot is taken at the press, before the form covers the game, so it shows what the player saw. The
+     * form sends the level with the message, and the player can mark up the picture before sending.
+     */
+    document.getElementById("report").onclick = () => {
+      const preview = HintDot.captureFeedbackScreenshot(document.getElementById("game"))
+      pause(true)
+      HintDotExamples.openFeedbackForm(HintDot, { preview, props: { level: level + 1 }, onClose: () => pause(false) })
+    }
   </script>
 </body>
 </html>

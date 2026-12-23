@@ -7,6 +7,9 @@ import type { HintDotConsent } from "../core/state"
 import { deviceProps } from "./device"
 import { hookConsole, hookErrors, reportThrown } from "./errorHooks"
 import { liveTabs, sendLock } from "./locks"
+import { browserPictures } from "./pictureStore"
+import { SCREENSHOT_SIZES, capture, encodeJpeg, largestCanvas, type HintDotScreenshotSize, type ScreenshotSource } from "./screenshotCapture"
+import { HintDotScreenshotMarkup } from "./screenshotMarkup"
 import { browserStore } from "./storage"
 import { fetchTransport } from "./transport"
 
@@ -54,7 +57,17 @@ export interface HintDotOptions {
    * and the SDK runs no loop of its own. `false`: nothing is measured.
    */
   collectFps?: boolean | "manual"
+  /**
+   * The long side of a feedback screenshot ({@link HintDot.captureFeedbackScreenshot}): `small` (854 pixels),
+   * `medium` (1280, the default) or `large` (1920). A smaller game is kept as it is.
+   */
+  screenshotSize?: HintDotScreenshotSize
+  /** The JPEG quality of a feedback screenshot, 1 to 100. Default 75. */
+  screenshotQuality?: number
 }
+
+/** The JPEG quality of a feedback screenshot when the game sets none. */
+export const DEFAULT_SCREENSHOT_QUALITY = 75
 
 /** The default service. */
 export const DEFAULT_ENDPOINT = "https://api.hintdot.com"
@@ -76,6 +89,8 @@ let pendingWarned = false
 /* True when the game counts its own frames (`collectFps: "manual"`). */
 let manualFrames = false
 let frameWarned = false
+let screenshotSide: number = SCREENSHOT_SIZES.medium
+let screenshotQuality = DEFAULT_SCREENSHOT_QUALITY
 
 /* Runs a call on the started client, or keeps it until init. Analytics never breaks the game. */
 function call(run: (c: HintDotClient) => void): void {
@@ -204,6 +219,9 @@ export const HintDot = {
       const reportLevel = options.reportLevel ?? "warnings"
       const tabId = uuidV7(Date.now(), random)
       const prefix = `hintdot.${keyHash(options.apiKey)}.`
+      screenshotSide = SCREENSHOT_SIZES[options.screenshotSize ?? "medium"] ?? SCREENSHOT_SIZES.medium
+      const quality = Number(options.screenshotQuality ?? DEFAULT_SCREENSHOT_QUALITY)
+      screenshotQuality = Number.isFinite(quality) ? Math.round(Math.min(100, Math.max(1, quality))) : DEFAULT_SCREENSHOT_QUALITY
       const started = new HintDotClient({
         apiKey: options.apiKey,
         endpoint: options.endpoint || DEFAULT_ENDPOINT,
@@ -222,6 +240,7 @@ export const HintDot = {
         clock: { now: () => Date.now() },
         transport: fetchTransport,
         store: browserStore(log),
+        pictures: browserPictures(`${prefix}screenshots`),
         log,
         random,
         isOnline: () => typeof navigator !== "object" || navigator.onLine !== false,
@@ -266,28 +285,95 @@ export const HintDot = {
   },
 
   /**
-   * Sends a message the player wrote in the game's own feedback form, at once rather than at the send interval. The SDK draws no form: the game shows its own, with an "Attach technical details" check that is off
-   * until the player ticks it, and the list of what it attaches under it: game version, platform and the last lines
-   * of the console.
+   * Sends a message the player wrote in the game's own feedback form, at once rather than at the send interval. The
+   * SDK draws no form: the game shows its own, with an "Attach technical details" check that is off until the player
+   * ticks it, and the list of what it attaches under it: game version, platform and the last lines of the console.
+   * Where the game took a screenshot ({@link captureFeedbackScreenshot}) the form shows it with an "Attach screenshot"
+   * check, ticked, and `attachScreenshot` is that check.
    *
    * With consent, or in anonymous mode, the message belongs to the player's session like any event, so the Feedback
    * screen shows what the player did before it. Without consent it is still sent, as the message alone: no install
    * id, session or device, and the version and platform only when the player attached the details. An empty text is
-   * not sent, one over 4,096 characters is cut, a category other than `"bug"` or `"other"` is left out, and more
+   * not sent, one over 4,096 characters is cut, a category other than `"bug"`, `"idea"` or `"other"` is left out, and more
    * than 5 messages a minute are dropped, each with a console warning.
    *
+   * The screenshot goes in a request of its own once the server stored the message. With consent it waits in the
+   * browser's storage until then, so a tab closed or offline sends it at the next visit. Every call drops the kept
+   * screenshot, sent or not.
+   *
    * ```js
-   * HintDot.sendFeedback(form.text, "bug", { level: "1-2" }, form.attachDetails)
+   * HintDot.sendFeedback(form.text, "bug", { level: "1-2" }, form.attachDetails, form.attachScreenshot)
    * ```
    */
   sendFeedback(text: string, category?: FeedbackCategory | null, props?: Record<string, unknown> | null,
-    attachDetails?: boolean): void {
+    attachDetails?: boolean, attachScreenshot?: boolean): void {
     call((c) => {
-      c.sendFeedback(text, category, props, attachDetails === true)
+      c.sendFeedback(text, category, props, attachDetails === true, attachScreenshot === true)
       /* Now, not at the next tick: a player often closes the tab right after writing. */
       void c.tick()
     })
   },
+
+  /**
+   * Takes the screenshot for the next {@link sendFeedback} with `attachScreenshot`. Call it when the player presses
+   * the game's "report a bug" button, before the form opens, so it shows what the player saw. Returns the picture,
+   * scaled to `screenshotSize` on its long side, for the form's preview and for {@link HintDotScreenshotMarkup}, or
+   * null when nothing was taken, with a console warning. A new capture replaces the kept one.
+   *
+   * `source` is the game's canvas, or a picture the engine made. Without it the largest canvas on the page is taken.
+   * Only what is drawn on that canvas is in the picture, not the page's HTML over it. A WebGL canvas is cleared once
+   * the browser shows its frame, so outside the game's own frame it reads as empty: pass the engine's snapshot
+   * (Phaser's `game.renderer.snapshot`), or create the context with `preserveDrawingBuffer: true`.
+   *
+   * Encoded as JPEG at once with `screenshotQuality`, so a send right after carries it. Without consent the picture is
+   * never written to the browser's storage. Does nothing before {@link init}.
+   */
+  captureFeedbackScreenshot(source?: ScreenshotSource | null): HTMLCanvasElement | null {
+    if (!client) {
+      log.warn("HintDot.captureFeedbackScreenshot was called before HintDot.init: no picture is taken.")
+      return null
+    }
+    const c = client
+    try {
+      const from = source ?? largestCanvas()
+      if (!from) {
+        log.warn("A feedback screenshot was not taken: the page has no canvas.")
+        c.keepScreenshot(null)
+        return null
+      }
+      const picture = capture(from, screenshotSide)
+      c.keepScreenshot(encodeJpeg(picture, screenshotQuality))
+      return picture
+    } catch (e) {
+      log.warn(`A feedback screenshot was not taken: ${e instanceof Error ? e.message : String(e)}.`)
+      c.keepScreenshot(null)
+      return null
+    }
+  },
+
+  /**
+   * Replaces the screenshot {@link captureFeedbackScreenshot} took with the player's edited one, the marks burned in,
+   * for the next {@link sendFeedback} with `attachScreenshot`. The original is dropped, so a part the player hid never
+   * leaves the device. Pass the {@link HintDotScreenshotMarkup}, or any canvas. Null drops the picture. Encoded at
+   * once: a picture that cannot be encoded is dropped with a warning, never replaced by the original.
+   */
+  setFeedbackScreenshot(edited: HintDotScreenshotMarkup | HTMLCanvasElement | null): void {
+    if (!client) {
+      log.warn("HintDot.setFeedbackScreenshot was called before HintDot.init: the picture is not kept.")
+      return
+    }
+    const c = client
+    try {
+      const canvas = edited instanceof HintDotScreenshotMarkup ? edited.canvas : edited
+      c.keepScreenshot(canvas ? encodeJpeg(canvas, screenshotQuality) : null)
+    } catch (e) {
+      log.warn(`An edited feedback screenshot could not be encoded: it was dropped (${e instanceof Error ? e.message : String(e)}).`)
+      c.keepScreenshot(null)
+    }
+  },
+
+  /** The player's marks on a feedback screenshot, for the game's own editor. */
+  HintDotScreenshotMarkup,
 
   /** Reports an error the game caught itself, as an `error` event with its stack. */
   error(error: unknown): void {

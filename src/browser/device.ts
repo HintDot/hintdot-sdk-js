@@ -4,7 +4,6 @@
  * OS name come from the User-Agent on the server, the OS version from client hints.
  */
 
-import { gpuName } from "./gpu-name"
 import { osVersion, requestOsVersion } from "./os-version"
 import { physicalScreen } from "./screen-size"
 
@@ -45,7 +44,8 @@ function deviceType(nav: Navigator): string {
 
 /*
  * The graphics card and API from a WebGL context made once per page: a page may hold only a few contexts, so
- * the SDK does not make one per session. Firefox and Safari give a generic name for privacy.
+ * the SDK does not make one per session. Firefox and Safari give a generic name for privacy. The name goes as the
+ * browser gives it: the server reads ANGLE's long description down to the card.
  */
 function graphicsProps(): Record<string, string> {
   if (graphics) return graphics
@@ -60,9 +60,8 @@ function graphicsProps(): Record<string, string> {
     const info = gl.getExtension("WEBGL_debug_renderer_info")
     const renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
     const vendor = info ? gl.getParameter(info.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)
-    const named = gpuName(typeof renderer === "string" ? renderer : "", typeof vendor === "string" ? vendor : "")
-    if (named.gpu) graphics.gpu = named.gpu
-    if (named.gpuVendor) graphics.gpu_vendor = named.gpuVendor
+    if (typeof renderer === "string" && renderer.trim()) graphics.gpu = renderer.trim()
+    if (typeof vendor === "string" && vendor.trim()) graphics.gpu_vendor = vendor.trim()
     gl.getExtension("WEBGL_lose_context")?.loseContext()
   } catch {
     /* No graphics properties: the session goes without them. */

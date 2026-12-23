@@ -48,6 +48,7 @@
     "api_key": "hd_test",
     "sent_at": "2026-12-09T12:00:58.000Z",
     "sdk": "js/0.1.0",
+    "data_epoch": 1765000000000,
     "events": [
       {
         "event_id": "01a25aac-c9b8-72c1-aa54-5a34de34adb3",
@@ -196,6 +197,7 @@
     "api_key": "hd_test",
     "sent_at": "2026-12-09T12:01:03.000Z",
     "sdk": "js/0.1.0",
+    "data_epoch": 1765000000000,
     "events": [
       {
         "event_id": "01a25aad-b418-788a-aeae-ec6f0fde7404",
