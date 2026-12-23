@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { FeedbackRules } from "../../src/core/feedback"
 import { ScreenshotRules, jpegSize, screenshotProblem } from "../../src/core/screenshot"
-import { ScreenshotUploads } from "../../src/core/screenshotUploads"
+import { AttachmentUploads } from "../../src/core/attachmentUploads"
+import type { HttpResult } from "../../src/core/host"
 import { MAX_BACKOFF_MS } from "../../src/core/sendPolicy"
 import { rig, sendNow, type Rig } from "./fakes"
 
@@ -118,8 +119,8 @@ describe("feedback screenshots", () => {
     expect(r.transport.jpegs, "the 201 ended it").toHaveLength(3)
   })
 
-  /* Scenario P14: 409 ends it quietly, 400, 404 and 413 drop it with a warning. */
-  it.each([[409, false], [400, true], [404, true], [413, true]])("an upload ends on HTTP %i", async (status, warns) => {
+  /* Scenario P14: 409 (the app's settings or the player's day), 400, 404 and 413 drop it with a warning. */
+  it.each([[409, true], [400, true], [404, true], [413, true]])("an upload ends on HTTP %i", async (status, warns) => {
     const r = await collecting()
     r.transport.jpegAnswers.push({ status })
     r.client.keepScreenshot(jpeg())
@@ -191,7 +192,7 @@ describe("feedback screenshots", () => {
     }
     await r.client.tick()
 
-    expect(r.pictures.values.size).toBe(ScreenshotUploads.maxWaiting)
+    expect(r.pictures.values.size).toBe(AttachmentUploads.maxScreenshots)
     expect(r.log.warnings.some((w) => w.includes("the oldest was dropped"))).toBe(true)
   })
 
@@ -329,5 +330,72 @@ describe("feedback screenshots", () => {
     expect(jpegSize(jpeg(720, 1280))).toEqual({ width: 720, height: 1280 })
     expect(screenshotProblem(jpeg(4096, 4096))).toBeNull()
     expect(jpegSize(Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]))).toBeNull()
+  })
+})
+
+describe("pictures and saves in two lanes", () => {
+  const isSave = (url: string) => url.endsWith("/save")
+
+  /* Sends a message with a captured save and no picture. */
+  async function sendSave(r: Rig): Promise<void> {
+    r.client.setFeedbackSaveProvider(() => ({ data: "x" }))
+    await r.client.captureFeedbackSave()
+    r.client.sendFeedback("Lost my save", "bug", null, false, false, true)
+    await r.client.tick()
+  }
+
+  /* Lets the uploads started without being awaited reach the transport. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  /* Scenario P32. */
+  it("a failing save does not hold a later picture", async () => {
+    const r = await collecting()
+    r.transport.fileAnswer = (url) => (isSave(url) ? { status: 503 } : undefined)
+    await sendSave(r)
+    expect(r.transport.files.filter((f) => isSave(f.url)), "tried once").toHaveLength(1)
+
+    r.client.keepScreenshot(jpeg())
+    const id = await sendWithPicture(r)
+
+    expect(r.transport.jpegs.map((j) => j.url), "the picture went during the save's backoff")
+      .toEqual([`https://api.example.test/v1/feedback/${id}/screenshot`])
+    expect(r.transport.files.filter((f) => isSave(f.url)), "the save keeps its own backoff").toHaveLength(1)
+  })
+
+  /* Scenario P32. */
+  it("a save on the wire does not hold a picture", async () => {
+    const r = await collecting()
+    let finish: (result: HttpResult) => void = () => undefined
+    r.transport.fileAnswer = (url) => (isSave(url) ? new Promise<HttpResult>((resolve) => { finish = resolve }) : undefined)
+    r.client.setFeedbackSaveProvider(() => ({ data: "x" }))
+    await r.client.captureFeedbackSave()
+    r.client.sendFeedback("Lost my save", "bug", null, false, false, true)
+    void r.client.tick()
+    await settle()
+    expect(r.transport.files.filter((f) => isSave(f.url)), "the save is on the wire").toHaveLength(1)
+
+    r.client.keepScreenshot(jpeg())
+    r.client.sendFeedback("And the boss froze", "bug", null, false, true)
+    void r.client.tick()
+    await settle()
+    await r.client.tick()
+
+    expect(r.transport.jpegs, "the picture did not wait for the save").toHaveLength(1)
+    finish({ status: 201 })
+    await settle()
+  })
+
+  /* Scenario P32. */
+  it("an unknown key on a save stops the pictures too", async () => {
+    const r = await collecting()
+    r.transport.fileAnswer = (url) => (isSave(url) ? { status: 401 } : undefined)
+    await sendSave(r)
+
+    r.client.keepScreenshot(jpeg())
+    await sendWithPicture(r)
+    r.clock.advance(MAX_BACKOFF_MS)
+    await r.client.tick()
+
+    expect(r.transport.jpegs, "nothing more until the next page load").toEqual([])
   })
 })

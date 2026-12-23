@@ -4,9 +4,12 @@
  * endpoint that keeps every batch. GET /__events gives the events received (?key=hd_... only those sent with that
  * API key), POST /__reset forgets them, POST /__answer?status=503 sets the status of the next answers. Feedback
  * screenshots (POST /v1/feedback/{id}/screenshot) are kept too: GET /__screenshots?key=hd_... lists them, GET
- * /__screenshot?id=... gives one's JPEG, POST /__answer?status=503&kind=screenshot sets their answers' status.
+ * /__screenshot?id=... gives one's JPEG, POST /__answer?status=503&kind=screenshot sets their answers' status. Saves
+ * (POST /v1/feedback/{id}/save) are kept beside them: GET /__saves?key=hd_... lists them with their name, time and
+ * content gunzipped.
  */
 import { createServer } from "node:http"
+import { gunzipSync } from "node:zlib"
 import { readFile } from "node:fs/promises"
 import { extname, join, normalize } from "node:path"
 
@@ -19,10 +22,11 @@ let events = []
 let status = 202
 let screenshots = []
 let screenshotStatus = 201
+let saves = []
 
 function cors(response) {
   response.setHeader("Access-Control-Allow-Origin", "*")
-  response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Api-Key")
+  response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Api-Key, X-File-Name, X-Saved-At")
 }
 
 async function handle(request, response) {
@@ -46,6 +50,26 @@ async function handle(request, response) {
     }
     return response.writeHead(screenshotStatus).end()
   }
+  const save = /^\/v1\/feedback\/([^/]+)\/save$/.exec(url.pathname)
+  if (save && request.method === "POST") {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const bytes = Buffer.concat(chunks)
+    saves.push({
+      eventId: save[1],
+      key: request.headers["x-api-key"],
+      type: request.headers["content-type"],
+      name: decodeURIComponent(request.headers["x-file-name"] ?? ""),
+      savedAt: request.headers["x-saved-at"],
+      head: [...bytes.subarray(0, 2)],
+      text: gunzipSync(bytes).toString("utf8"),
+    })
+    return response.writeHead(201).end()
+  }
+  if (url.pathname === "/__saves") {
+    const key = url.searchParams.get("key")
+    return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(saves.filter((s) => !key || s.key === key)))
+  }
   if (url.pathname === "/__screenshots") {
     const key = url.searchParams.get("key")
     const chosen = screenshots.filter((s) => !key || s.key === key)
@@ -66,6 +90,7 @@ async function handle(request, response) {
     status = 202
     screenshots = []
     screenshotStatus = 201
+    saves = []
     return response.writeHead(204).end()
   }
   if (url.pathname === "/__answer") {

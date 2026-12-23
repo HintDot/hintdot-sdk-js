@@ -1,7 +1,8 @@
 import { HintDotClient } from "../../src/core/client"
 import type { ClientConfig, ClientHost } from "../../src/core/config"
 import { noLock, type SendLock } from "../../src/core/dispatcher"
-import type { HttpResult, KeyValueStore, Log, PictureStore, StoredPicture, Transport } from "../../src/core/host"
+import type { FileStore, HttpResult, KeyValueStore, Log, StoredFile, Transport } from "../../src/core/host"
+import { browserGzip } from "../../src/browser/gzip"
 
 /** A clock the test moves by hand. Starts on a Wednesday, 2026-12-09 12:00 UTC. */
 export class FakeClock {
@@ -42,17 +43,17 @@ export class FakeStore implements KeyValueStore {
   }
 }
 
-/** A picture store in memory whose writes the test can make fail, as a full IndexedDB. */
-export class FakePictures implements PictureStore {
-  readonly values = new Map<string, StoredPicture>()
+/** A file store in memory whose writes the test can make fail, as a full IndexedDB. */
+export class FakePictures implements FileStore {
+  readonly values = new Map<string, StoredFile>()
   failWrites = false
 
-  async put(id: string, picture: StoredPicture): Promise<boolean> {
+  async put(id: string, file: StoredFile): Promise<boolean> {
     if (this.failWrites) return false
-    this.values.set(id, { ...picture })
+    this.values.set(id, { ...file })
     return true
   }
-  async get(id: string): Promise<StoredPicture | null> {
+  async get(id: string): Promise<StoredFile | null> {
     return this.values.get(id) ?? null
   }
   async remove(id: string): Promise<void> {
@@ -72,6 +73,8 @@ export class FakeTransport implements Transport {
   readonly jpegs: { url: string; apiKey: string; jpeg: Uint8Array }[] = []
   jpegAnswers: HttpResult[] = []
   jpegFallback: HttpResult = { status: 201 }
+  /* When set, answers a file by its URL before jpegAnswers; undefined falls through to them. */
+  fileAnswer?: (url: string) => HttpResult | Promise<HttpResult> | undefined
   /* Absent unless a test gives it one: see withBeacon. */
   beacon?: (url: string, body: string) => boolean
   /* Absent unless a test gives it one: the room left of the browser's 64 KB. */
@@ -86,8 +89,15 @@ export class FakeTransport implements Transport {
     return this.answers.shift() ?? this.fallback
   }
 
-  async postJpeg(url: string, apiKey: string, jpeg: Uint8Array): Promise<HttpResult> {
-    this.jpegs.push({ url, apiKey, jpeg })
+  /** Every file posted, its type and headers too. */
+  readonly files: { url: string; contentType: string; headers: Record<string, string> | null; body: Uint8Array }[] = []
+
+  async postFile(url: string, apiKey: string, contentType: string, headers: Record<string, string> | null,
+    body: Uint8Array): Promise<HttpResult> {
+    this.files.push({ url, contentType, headers, body })
+    if (contentType === "image/jpeg") this.jpegs.push({ url, apiKey, jpeg: body })
+    const scripted = this.fileAnswer?.(url)
+    if (scripted !== undefined) return scripted
     return this.jpegAnswers.shift() ?? this.jpegFallback
   }
 
@@ -186,7 +196,8 @@ export function rig(overrides: Partial<ClientConfig> = {}, options: { start?: bo
     clock,
     transport,
     store,
-    pictures,
+    files: pictures,
+    gzip: browserGzip(),
     log,
     random: seeded(++tabs),
     isOnline: () => online.value,

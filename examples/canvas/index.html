@@ -27,7 +27,7 @@
   <!-- Where this example's events go: its key and service come from the address. -->
   <div id="setup" class="setup"></div>
   <div id="consent" hidden>
-    <span>May this game send anonymous play statistics?</span>
+    <span>May this game send play statistics?</span>
     <button id="yes">Yes</button>
     <button id="no">No</button>
   </div>
@@ -52,9 +52,11 @@
     })
 
     /*
-     * The default full mode collects nothing until the player answers, so the game asks first and starts after
-     * the answer. What the player does before it is not sent.
+     * A test game: full mode with consent given at once, so it plays and sends from the first frame. A real game asks
+     * the player first, since full mode collects nothing before the answer: open this page with ?ask to see that
+     * question (the end-to-end tests do).
      */
+    if (!params.has("ask") && HintDot.consent === "unknown") HintDot.setConsent(true)
     const consent = document.getElementById("consent")
     consent.hidden = HintDot.consent !== "unknown"
     function answer(granted) {
@@ -213,10 +215,13 @@
      * The screenshot is taken at the press, before the form covers the game, so it shows what the player saw. The
      * form sends the level with the message, and the player can mark up the picture before sending.
      */
+    /* The game's save: here only the level, serialised when the player reports, so it is where the player is. */
+    HintDot.setFeedbackSaveProvider(() => ({ name: "canvas-save.json", data: JSON.stringify({ level: level + 1 }) }))
     document.getElementById("report").onclick = () => {
       const preview = HintDot.captureFeedbackScreenshot(document.getElementById("game"))
+      const save = HintDot.captureFeedbackSave()
       pause(true)
-      HintDotExamples.openFeedbackForm(HintDot, { preview, props: { level: level + 1 }, onClose: () => pause(false) })
+      HintDotExamples.openFeedbackForm(HintDot, { preview, save, props: { level: level + 1 }, onClose: () => pause(false) })
     }
   </script>
 </body>

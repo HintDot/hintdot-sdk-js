@@ -31,7 +31,7 @@ HintDot.levelFail("1-1", "fell")        // reason, optional
 HintDot.track("item_bought", { item: "sword", price: 120 })
 HintDot.setLoading(true)                // around a load the game waits for, kept out of the frame rate
 HintDot.setOptOut(true)                 // "do not count me" in settings: nothing is sent at all
-HintDot.sendFeedback(text, "bug", { level: "1-1" }, attachDetails, attachScreenshot) // from the game's own form
+HintDot.sendFeedback(text, "bug", { level: "1-1" }, attachDetails, attachScreenshot, attachSave) // from the game's own form
 ```
 
 `sendFeedback` takes what the player wrote, `"bug"`, `"idea"` or `"other"`, and whether the player ticked "Attach technical
@@ -74,7 +74,31 @@ undoButton.onclick = () => markup.undo()
 doneButton.onclick = () => HintDot.setFeedbackScreenshot(markup)
 ```
 
-`examples/shared/feedback-form.js` is a whole form with the editor, used by the canvas example and the playground.
+### The player's save with the message
+
+The save lets you load the game where the player was and replay the bug. Register once how the SDK gets it, take it
+at the same press as the screenshot (by the time the player sends, a checkpoint may be written over), and offer it in
+the form with an "Attach save" check, off until the player ticks it: the player does not see what a save holds.
+
+```js
+HintDot.setFeedbackSaveProvider(() => ({ name: "save.json", data: localStorage.getItem("mygame.save") ?? "" }))
+reportButton.onclick = () => {
+  const preview = HintDot.captureFeedbackScreenshot(gameCanvas)
+  const save = HintDot.captureFeedbackSave() // resolves with the size after gzip, -1 when there is none
+  openForm(preview, save)
+}
+// on Send
+HintDot.sendFeedback(form.text, "bug", { level }, form.attachDetails, form.attachScreenshot, form.attachSave)
+```
+
+`data` is a string, an `ArrayBuffer` or a `Uint8Array`, and the provider may return a promise, for a save read from
+IndexedDB. The data is copied at once and compressed with the browser's `CompressionStream` (Chrome 80, Firefox 113,
+Safari 16.4 and later), off the game's frame. The service takes up to 50 MB after compression. The save goes after the
+message, waits in IndexedDB with consent and stays in memory without it. A downloaded save came through the game's
+public key: load it as the player's word, never with code that runs what it holds.
+
+`examples/shared/feedback-form.js` is a whole form with the editor and the save, used by the canvas example, the
+Phaser example and the playground.
 
 Every call made before `init` waits for it. No call throws: a problem, such as a bad event name, is a
 warning in the console with a `[HintDot]` prefix.

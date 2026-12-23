@@ -14,7 +14,8 @@ const SERVER = "http://127.0.0.1:4100"
 let key = ""
 
 function gameUrl(): string {
-  return `http://localhost:4101/examples/canvas/index.html?key=${key}&endpoint=http://127.0.0.1:4100`
+  /* ?ask: the game asks for consent, as a real one does, instead of giving it at once. */
+  return `http://localhost:4101/examples/canvas/index.html?key=${key}&endpoint=http://127.0.0.1:4100&ask`
 }
 
 type Received = { name: string; event_id: string; session_id: string; install_id?: string; props: Record<string, unknown>; frames?: { in_app: boolean; file: string }[]; _sdk: string }
@@ -266,6 +267,41 @@ test("a screenshot the service could not take goes with the next visit", async (
   }
 })
 
+type Save = { eventId: string; type: string; name: string; savedAt: string; head: number[]; text: string }
+
+async function saves(page: Page): Promise<Save[]> {
+  return (await page.request.get(`${SERVER}/__saves?key=${key}`)).json() as Promise<Save[]>
+}
+
+/* Scenario P23, P27: the save the game hands over at the press goes gzipped after its message, with its name. */
+test("the game's form sends the save the player ticked, after the message", async ({ page }) => {
+  const game = await openGame(page)
+  await game.click("#yes")
+  await report(game, "Stuck in the wall")
+  await game.waitForSelector("text=/Attach save \\(\\d+ KB\\)/")
+  await game.check(".hdf-form label:has-text('Attach save') input")
+  await game.click(".hdf-form button[type=submit]")
+
+  const events = await waitFor(page, (e) => e.some((x) => x.name === "feedback"))
+  const id = events.find((e) => e.name === "feedback")!.event_id
+  await expect.poll(() => saves(page), { timeout: 15_000 }).toEqual([{
+    eventId: id, key, type: "application/gzip", name: "canvas-save.json", savedAt: expect.any(String), head: [0x1f, 0x8b],
+    text: '{"level":1}',
+  }])
+})
+
+/* Scenario P23: unticked, the save stays on the device. */
+test("the game's form sends no save while its check is off", async ({ page }) => {
+  const game = await openGame(page)
+  await game.click("#yes")
+  await report(game, "No save please")
+  await game.waitForSelector("text=/Attach save/")
+  await game.click(".hdf-form button[type=submit]")
+  await waitFor(page, (e) => e.some((x) => x.name === "feedback"))
+  await page.waitForTimeout(1500)
+  expect(await saves(page)).toEqual([])
+})
+
 /* An example's page opened from disk, as a developer double-clicks it, sending to the stub server. */
 function fromDisk(example: string): string {
   const file = new URL(`../../examples/${example}/index.html`, import.meta.url).href
@@ -284,11 +320,25 @@ test("the playground opened from disk takes a screenshot and sends it with the m
   await expect.poll(async () => (await screenshots(page)).map((s) => s.eventId), { timeout: 15_000 }).toEqual([id])
 })
 
-/* The canvas game opened from disk: its note, and the feedback form from the button. */
+/* The playground's save buttons: captureFeedbackSave gives the size, attachSave sends it with the message. */
+test("the playground takes a save and sends it with the message", async ({ page }) => {
+  await page.goto(fromDisk("playground"))
+  await page.click("#init")
+  await page.click("#captureSave")
+  await expect(page.locator("#saveSize")).toContainText("bytes after gzip")
+  await page.check("#attachSave")
+  await page.click("#send")
+  const events = await waitFor(page, (e) => e.some((x) => x.name === "feedback"))
+  const id = events.find((e) => e.name === "feedback")!.event_id
+  await expect.poll(async () => (await saves(page)).map((s) => [s.eventId, s.name]), { timeout: 15_000 }).toEqual([[id, "save.json"]])
+})
+
+/* The canvas game opened from disk: its note, consent given at once, and the feedback form from the button. */
 test("the canvas game opened from disk shows its note and opens the feedback form", async ({ page }) => {
   await page.goto(fromDisk("canvas"))
   await expect(page.locator("#setup")).toContainText("Sending to http://127.0.0.1:4100")
-  await page.click("#yes")
+  await expect(page.locator("#consent"), "a test game gives consent at once").toBeHidden()
+  await waitFor(page, (e) => e.some((x) => x.name === "first_launch"))
   await page.click("#report")
   await expect(page.locator(".hdf-shot canvas")).toBeVisible()
 })

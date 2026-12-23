@@ -17,7 +17,7 @@ interface FormMarkup {
 
 interface FormSdk {
   sendFeedback(text: string, category?: "bug" | "idea" | "other" | null, props?: Record<string, unknown> | null,
-    attachDetails?: boolean, attachScreenshot?: boolean): void
+    attachDetails?: boolean, attachScreenshot?: boolean, attachSave?: boolean): void
   setFeedbackScreenshot(edited: never): void
   HintDotScreenshotMarkup: { create(picture: HTMLCanvasElement | HTMLImageElement | null): FormMarkup | null }
 }
@@ -28,12 +28,18 @@ declare global {
     openMarkupEditor(hintdot: FormSdk, markup: FormMarkup, onDone: () => void): void
     /**
      * Opens the example's feedback form. `preview` is what `HintDot.captureFeedbackScreenshot` returned when the player
-     * pressed the button: the form shows it with an "Attach screenshot" check and a markup editor. `props` go with the
-     * message, `onClose` runs when the form closes, sent or not.
+     * pressed the button: the form shows it with an "Attach screenshot" check and a markup editor. `save` is what
+     * `HintDot.captureFeedbackSave` returned at the same press: the form offers it with its size, unticked. `props` go
+     * with the message, `onClose` runs when the form closes, sent or not.
      */
     openFeedbackForm(
       hintdot: FormSdk,
-      options?: { preview?: HTMLCanvasElement | null; props?: Record<string, unknown>; onClose?: (sent: boolean) => void },
+      options?: {
+        preview?: HTMLCanvasElement | null
+        save?: Promise<number> | null
+        props?: Record<string, unknown>
+        onClose?: (sent: boolean) => void
+      },
     ): void
   }
   interface Window {

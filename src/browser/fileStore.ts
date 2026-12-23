@@ -1,14 +1,14 @@
-import type { PictureStore, StoredPicture } from "../core/host"
+import type { FileStore, StoredFile } from "../core/host"
 
 const STORE = "screenshots"
 
 /**
- * IndexedDB as the place feedback screenshots wait for their upload: one database per API key (`name`), shared by
- * the game's tabs, kept across page loads. Null where the browser has no IndexedDB: pictures then wait in memory.
- * A database that cannot be opened (a private window in some browsers, storage switched off) answers every call
- * as empty, so pictures wait in memory there too.
+ * IndexedDB as the place the files of feedback messages wait for their upload: one database per API key (`name`),
+ * shared by the game's tabs, kept across page loads. Null where the browser has no IndexedDB: files then wait in
+ * memory. A database that cannot be opened (a private window in some browsers, storage switched off) answers every
+ * call as empty, so files wait in memory there too.
  */
-export function browserPictures(name: string): PictureStore | null {
+export function browserFiles(name: string): FileStore | null {
   let factory: IDBFactory
   try {
     if (typeof indexedDB !== "object" || indexedDB === null) return null
@@ -17,23 +17,29 @@ export function browserPictures(name: string): PictureStore | null {
     /* Reading indexedDB itself throws in a sandboxed iframe without storage. */
     return null
   }
-  return new IndexedPictures(factory, name)
+  return new IndexedFiles(factory, name)
 }
 
-class IndexedPictures implements PictureStore {
+class IndexedFiles implements FileStore {
   private db: Promise<IDBDatabase | null> | null = null
 
   constructor(private readonly factory: IDBFactory, private readonly name: string) {}
 
-  async put(id: string, picture: StoredPicture): Promise<boolean> {
-    return (await this.request("readwrite", (store) => store.put({ jpeg: picture.jpeg, ready: picture.ready }, id))) !== undefined
+  async put(id: string, file: StoredFile): Promise<boolean> {
+    return (await this.request("readwrite", (store) => store.put({ ...file }, id))) !== undefined
   }
 
-  async get(id: string): Promise<StoredPicture | null> {
+  /* A picture an earlier version kept has its bytes under `jpeg`. */
+  async get(id: string): Promise<StoredFile | null> {
     const value: unknown = await this.request("readonly", (store) => store.get(id))
     if (!value || typeof value !== "object") return null
-    const { jpeg, ready } = value as { jpeg?: unknown; ready?: unknown }
-    return jpeg instanceof Uint8Array ? { jpeg, ready: ready === true } : null
+    const { bytes, jpeg, ready, name, savedAt } = value as Record<string, unknown>
+    const data = bytes instanceof Uint8Array ? bytes : jpeg instanceof Uint8Array ? jpeg : null
+    if (!data) return null
+    const file: StoredFile = { bytes: data, ready: ready === true }
+    if (typeof name === "string") file.name = name
+    if (typeof savedAt === "number") file.savedAt = savedAt
+    return file
   }
 
   async remove(id: string): Promise<void> {

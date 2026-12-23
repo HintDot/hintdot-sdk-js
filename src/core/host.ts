@@ -32,10 +32,14 @@ export interface Transport {
   /** Posts `body` (JSON) to `url`. */
   post(url: string, body: string): Promise<HttpResult>
   /**
-   * Posts `jpeg` to `url` as `image/jpeg`, the key in the `X-Api-Key` header: a feedback message's screenshot. The
+   * Posts a file to `url`, the key in the `X-Api-Key` header: a feedback message's screenshot or save file. The
    * header makes it a request the browser checks first (CORS preflight), which the service answers.
+   *
+   * @param contentType the body's type, as `image/jpeg`
+   * @param headers     further headers, null for none. Their values are ASCII
    */
-  postJpeg(url: string, apiKey: string, jpeg: Uint8Array): Promise<HttpResult>
+  postFile(url: string, apiKey: string, contentType: string, headers: Record<string, string> | null,
+    body: Uint8Array): Promise<HttpResult>
   /**
    * Hands `body` to the browser to send after the page is gone, without an answer (`sendBeacon`). True when
    * the browser took it. Absent where there is no such thing.
@@ -68,22 +72,30 @@ export interface KeyValueStore {
   keys(prefix: string): string[]
 }
 
-/** A feedback screenshot kept for its upload: the JPEG and whether its message was stored by the server. */
-export interface StoredPicture {
-  jpeg: Uint8Array
+/**
+ * A feedback message's file kept for its upload: a screenshot's JPEG or a save's gzip, and whether its message was
+ * stored by the server. A save also keeps its name and when it was written.
+ */
+export interface StoredFile {
+  bytes: Uint8Array
   ready: boolean
+  /** A save's name; absent for a screenshot. */
+  name?: string
+  /** When a save was written, milliseconds since the epoch, UTC; absent for a screenshot. */
+  savedAt?: number
 }
 
 /**
- * Where feedback screenshots wait for their upload across page loads, IndexedDB in the browser: `localStorage`
- * holds only text and its few megabytes are shared with the game's own saves. Keyed by the message's event id,
- * and shared by the game's tabs. Never rejects: a failure resolves as nothing written or nothing found.
+ * Where the files of feedback messages wait for their upload across page loads, IndexedDB in the browser:
+ * `localStorage` holds only text and its few megabytes are shared with the game's own saves. Keyed by the message's
+ * event id (a save by `save:` and the id), and shared by the game's tabs. Never rejects: a failure resolves as nothing
+ * written or nothing found.
  */
-export interface PictureStore {
-  /** Writes `picture` under `id`. False when it could not be written (the quota is full, storage is off). */
-  put(id: string, picture: StoredPicture): Promise<boolean>
-  /** The picture under `id`, or null when there is none or it cannot be read. */
-  get(id: string): Promise<StoredPicture | null>
+export interface FileStore {
+  /** Writes `file` under `id`. False when it could not be written (the quota is full, storage is off). */
+  put(id: string, file: StoredFile): Promise<boolean>
+  /** The file under `id`, or null when there is none or it cannot be read. */
+  get(id: string): Promise<StoredFile | null>
   /** Deletes `id`. A missing one is ignored. */
   remove(id: string): Promise<void>
   /** Every id kept, in no particular order. */

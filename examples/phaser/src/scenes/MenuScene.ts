@@ -1,8 +1,7 @@
-import { HintDot } from "hintdot-sdk-js"
 import { type GameObjects, Scene } from "phaser"
 import { fitCamera, textStyle, WIDTH } from "../view"
 
-/* The title, the consent question until the player answers it, and the way into the first level. */
+/* The title and the way into the first level. Consent is given in main.ts: this is a test game. */
 export class MenuScene extends Scene {
   constructor() {
     super("menu")
@@ -11,21 +10,7 @@ export class MenuScene extends Scene {
   create(data: { won?: boolean }): void {
     fitCamera(this)
     this.add.text(WIDTH / 2, 70, data.won ? "You made it!" : "Dodge", textStyle({ fontSize: "28px" })).setOrigin(0.5)
-    /* The default full mode sends nothing until the player answers. */
-    if (HintDot.consent === "unknown") this.askConsent()
-    else this.offerPlay()
-  }
-
-  private askConsent(): void {
-    const question = this.add.text(WIDTH / 2, 140, "May this game send anonymous play statistics?",
-      textStyle({ fontSize: "15px" })).setOrigin(0.5)
-    const answer = (granted: boolean) => {
-      HintDot.setConsent(granted)
-      for (const shown of [question, yes, no]) shown.destroy()
-      this.offerPlay()
-    }
-    const yes = this.button(200, 190, "Yes", () => answer(true))
-    const no = this.button(280, 190, "No", () => answer(false))
+    this.offerPlay()
   }
 
   private offerPlay(): void {

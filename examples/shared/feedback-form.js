@@ -148,10 +148,17 @@
    * button, null when no picture was taken: the form then has no screenshot part.
    *
    * @param {typeof window.HintDot} hintdot the SDK's HintDot
-   * @param {{ preview?: HTMLCanvasElement | null, props?: Record<string, unknown>, onClose?: (sent: boolean) => void }} options
-   *   `props` go with the message (the level), `onClose` runs when the form closes, sent or not
+   * @param {{ preview?: HTMLCanvasElement | null, save?: Promise<number> | null, props?: Record<string, unknown>,
+   *   onClose?: (sent: boolean) => void }} options
+   *   `save` is what `HintDot.captureFeedbackSave` returned at the press: the form offers the save with its size once
+   *   it is compressed, unticked. `props` go with the message (the level), `onClose` runs when the form closes, sent or not
    */
-  function openFeedbackForm(hintdot, { preview = null, props = {}, onClose = () => {} } = {}) {
+  /* 245 KB, 2.3 MB: what the form says beside the save. */
+  function sizeText(bytes) {
+    return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+  }
+
+  function openFeedbackForm(hintdot, { preview = null, save = null, props = {}, onClose = () => {} } = {}) {
     ensureStyle()
     const text = element("textarea", { maxLength: MAX_LENGTH, placeholder: "What happened? What did you expect?" })
     const count = element("span", { className: "hdf-count", textContent: `0 / ${MAX_LENGTH}` })
@@ -196,6 +203,24 @@
       markUp.onclick = edit
       parts.push(shot)
     }
+    /* Off until the player ticks it: the player does not see what a save holds. */
+    let attachSave = null
+    if (save) {
+      attachSave = element("input", { type: "checkbox", disabled: true })
+      const label = element("span", { textContent: " Taking the save..." })
+      const row = element("div", {}, [
+        element("label", {}, [attachSave, label]),
+        element("div", { className: "hdf-note", textContent: "Your progress, to replay the bug." }),
+      ])
+      parts.push(row)
+      save.then((size) => {
+        if (size < 0) row.remove()
+        else {
+          attachSave.disabled = false
+          label.textContent = ` Attach save (${sizeText(size)})`
+        }
+      })
+    }
     parts.push(
       element("div", {}, [
         element("label", {}, [details, " Attach technical details"]),
@@ -222,7 +247,8 @@
     form.onsubmit = (e) => {
       e.preventDefault()
       if (!text.value.trim()) return
-      hintdot.sendFeedback(text.value, category.value, props, details.checked, attachShot?.checked === true)
+      hintdot.sendFeedback(text.value, category.value, props, details.checked, attachShot?.checked === true,
+        attachSave?.checked === true && !attachSave.disabled)
       close(true)
     }
     document.body.append(veil)

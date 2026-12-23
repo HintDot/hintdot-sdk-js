@@ -4,10 +4,12 @@ import type { FeedbackCategory } from "../core/feedback"
 import type { Log } from "../core/host"
 import { keyHash, uuidV7 } from "../core/ids"
 import type { HintDotConsent } from "../core/state"
+import type { HintDotSave } from "../core/save"
 import { deviceProps } from "./device"
 import { hookConsole, hookErrors, reportThrown } from "./errorHooks"
 import { liveTabs, sendLock } from "./locks"
-import { browserPictures } from "./pictureStore"
+import { browserFiles } from "./fileStore"
+import { browserGzip } from "./gzip"
 import { SCREENSHOT_SIZES, capture, encodeJpeg, largestCanvas, type HintDotScreenshotSize, type ScreenshotSource } from "./screenshotCapture"
 import { HintDotScreenshotMarkup } from "./screenshotMarkup"
 import { browserStore } from "./storage"
@@ -91,6 +93,8 @@ let manualFrames = false
 let frameWarned = false
 let screenshotSide: number = SCREENSHOT_SIZES.medium
 let screenshotQuality = DEFAULT_SCREENSHOT_QUALITY
+/* The game's save provider, kept from before init and handed to the client it starts. */
+let saveProvider: (() => HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>) | null = null
 
 /* Runs a call on the started client, or keeps it until init. Analytics never breaks the game. */
 function call(run: (c: HintDotClient) => void): void {
@@ -240,7 +244,9 @@ export const HintDot = {
         clock: { now: () => Date.now() },
         transport: fetchTransport,
         store: browserStore(log),
-        pictures: browserPictures(`${prefix}screenshots`),
+        /* The database keeps its first name: pictures an earlier version left there still go. */
+        files: browserFiles(`${prefix}screenshots`),
+        gzip: browserGzip(),
         log,
         random,
         isOnline: () => typeof navigator !== "object" || navigator.onLine !== false,
@@ -250,6 +256,7 @@ export const HintDot = {
         tabId,
       })
       started.start()
+      started.setFeedbackSaveProvider(saveProvider)
       client = started
       if (document.visibilityState === "hidden") void started.onPause(true)
       wire(started, collectFps && !manualFrames)
@@ -301,14 +308,17 @@ export const HintDot = {
    * browser's storage until then, so a tab closed or offline sends it at the next visit. Every call drops the kept
    * screenshot, sent or not.
    *
+   * Where the game took the player's save ({@link captureFeedbackSave}) the form offers an "Attach save" check, off
+   * until the player ticks it, and `attachSave` is that check. The save goes after the message.
+   *
    * ```js
-   * HintDot.sendFeedback(form.text, "bug", { level: "1-2" }, form.attachDetails, form.attachScreenshot)
+   * HintDot.sendFeedback(form.text, "bug", { level: "1-2" }, form.attachDetails, form.attachScreenshot, form.attachSave)
    * ```
    */
   sendFeedback(text: string, category?: FeedbackCategory | null, props?: Record<string, unknown> | null,
-    attachDetails?: boolean, attachScreenshot?: boolean): void {
+    attachDetails?: boolean, attachScreenshot?: boolean, attachSave?: boolean): void {
     call((c) => {
-      c.sendFeedback(text, category, props, attachDetails === true, attachScreenshot === true)
+      c.sendFeedback(text, category, props, attachDetails === true, attachScreenshot === true, attachSave === true)
       /* Now, not at the next tick: a player often closes the tab right after writing. */
       void c.tick()
     })
@@ -369,6 +379,48 @@ export const HintDot = {
     } catch (e) {
       log.warn(`An edited feedback screenshot could not be encoded: it was dropped (${e instanceof Error ? e.message : String(e)}).`)
       c.keepScreenshot(null)
+    }
+  },
+
+  /**
+   * Registers the game's save provider, which {@link captureFeedbackSave} calls: it returns the player's save, its
+   * `data` a string (a `localStorage` save), an `ArrayBuffer` or a `Uint8Array`, or null when there is none now. It may
+   * return a promise, for a save read from IndexedDB. A game that can serialise its state at any moment returns a
+   * fresh snapshot, so the developer loads the game where the player was. May be called before {@link init}. Null
+   * removes it.
+   *
+   * ```js
+   * HintDot.setFeedbackSaveProvider(() => ({ name: "save.json", data: localStorage.getItem("mygame.save") ?? "" }))
+   * ```
+   */
+  setFeedbackSaveProvider(provider: (() => HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>) | null): void {
+    saveProvider = typeof provider === "function" ? provider : null
+    client?.setFeedbackSaveProvider(saveProvider)
+  },
+
+  /**
+   * Takes the player's save for the next {@link sendFeedback} with `attachSave`. Call it with
+   * {@link captureFeedbackScreenshot}, when the player presses the game's "report a bug" button: by the time they send,
+   * a checkpoint may have been written over. The provider runs now. Its data is copied and compressed with gzip off
+   * the game's frame (`CompressionStream`). Resolves with the size in bytes after compression, for the form's
+   * "Attach save (2.3 MB)", or -1 when there is none.
+   *
+   * A save may hold the player's name or what they typed, so the form's check is off until the player ticks it. The
+   * service takes up to 50 MB after compression: a larger save is not sent, with a console warning, and the message
+   * still goes. Without consent it is kept in memory only. A save the developer downloads came through the game's
+   * public key: load it as the player's word, never with code that runs what it holds (`eval`). Resolves -1 before
+   * {@link init}. Never rejects.
+   */
+  captureFeedbackSave(): Promise<number> {
+    if (!client) {
+      log.warn("HintDot.captureFeedbackSave was called before HintDot.init: no save is taken.")
+      return Promise.resolve(-1)
+    }
+    try {
+      return client.captureFeedbackSave()
+    } catch (e) {
+      log.warn(`A feedback save was not taken: ${e instanceof Error ? e.message : String(e)}.`)
+      return Promise.resolve(-1)
     }
   },
 

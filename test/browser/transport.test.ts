@@ -20,7 +20,7 @@ describe("the fetch transport", () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ status: 503, text: async () => "", headers: { get: () => "60" } }))
     vi.stubGlobal("fetch", fetchMock)
     const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])
-    expect(await fetchTransport.postJpeg("https://x.test/v1/feedback/1/screenshot", "hd_key", jpeg))
+    expect(await fetchTransport.postFile("https://x.test/v1/feedback/1/screenshot", "hd_key", "image/jpeg", null, jpeg))
       .toEqual({ status: 503, retryAfterMs: 60_000 })
     const init = fetchMock.mock.calls[0]![1] as RequestInit
     expect(init.headers).toEqual({ "Content-Type": "image/jpeg", "X-Api-Key": "hd_key" })
@@ -30,7 +30,20 @@ describe("the fetch transport", () => {
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new TypeError("Failed to fetch")
     }))
-    expect(await fetchTransport.postJpeg("https://x.test", "hd_key", jpeg)).toEqual({ status: 0 })
+    expect(await fetchTransport.postFile("https://x.test", "hd_key", "image/jpeg", null, jpeg)).toEqual({ status: 0 })
+  })
+
+  /* Scenario P27: a save goes as gzip with its name and time in headers, never with keepalive. */
+  it("posts a save as application/gzip with its name and time", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ status: 201, text: async () => "", headers: { get: () => null } }))
+    vi.stubGlobal("fetch", fetchMock)
+    const gzip = Uint8Array.from([0x1f, 0x8b, 8, 0])
+    expect(await fetchTransport.postFile("https://x.test/v1/feedback/1/save", "hd_key", "application/gzip",
+      { "X-File-Name": "save.json", "X-Saved-At": "2026-12-23T14:02:00.000Z" }, gzip)).toEqual({ status: 201 })
+    const init = fetchMock.mock.calls[0]![1] as RequestInit
+    expect(init.headers).toEqual({ "X-File-Name": "save.json", "X-Saved-At": "2026-12-23T14:02:00.000Z",
+      "Content-Type": "application/gzip", "X-Api-Key": "hd_key" })
+    expect(init.keepalive).toBeUndefined()
   })
 
   it("reads Retry-After as seconds or a date", () => {

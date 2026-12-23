@@ -20,6 +20,16 @@
   form with the screenshot and its markup editor. The Phaser example has the same button, its picture taken with
   Phaser's `renderer.snapshot`, since its WebGL canvas reads empty outside the frame. The playground has a button for
   each new call.
+* **The player's save with the message:** `HintDot.setFeedbackSaveProvider` registers how the SDK gets the game's save
+  (a string, an `ArrayBuffer` or a `Uint8Array`, or a promise of one), `HintDot.captureFeedbackSave()` takes it when
+  the player presses the report button and resolves with its size after gzip, and `sendFeedback(..., attachSave)`
+  sends it after the message with its name and time. It is compressed with the browser's `CompressionStream`, up to
+  50 MB, and waits in IndexedDB with consent. The examples' form offers "Attach save" with its size, off until the
+  player ticks it, and the playground has a button for it. A save that fails or takes long to upload never holds a
+  screenshot: each retries on its own.
+* **A screenshot or save the service does not store** (HTTP 409: the app takes none, or the player reached the day's
+  limit set in the app's settings) is dropped with a console warning that says so.
+* **`Transport.postFile`** replaces `postJpeg`, for a screenshot and a save. A transport of your own implements it.
 * **The graphics card goes as the browser names it:** `gpu` and `gpu_vendor` in `session_start` carry WebGL's own
   text, ANGLE's long description included. HintDot reads it down to the card, so Stability shows one row per card as
   before.

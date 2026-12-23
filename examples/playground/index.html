@@ -95,12 +95,18 @@
       <button id="drop">setFeedbackScreenshot(null)</button>
     </div>
     <div>
+      <button id="captureSave">captureFeedbackSave()</button>
+      <span id="saveSize">no save kept</span>
+      <small>The provider returns this page's message text as save.json.</small>
+    </div>
+    <div>
       <textarea id="message">The door on level 2 does not open.</textarea>
     </div>
     <div>
       <label>Category <select id="category"><option>bug</option><option>idea</option><option>other</option><option value="">none</option></select></label>
       <label><input type="checkbox" id="details"> attachDetails</label>
       <label><input type="checkbox" id="attach" checked> attachScreenshot</label>
+      <label><input type="checkbox" id="attachSave"> attachSave</label>
       <button id="send">sendFeedback(...)</button>
       <button id="form">Open the example form</button>
     </div>
@@ -263,16 +269,27 @@
       markupButton.disabled = true
       show(null, "no screenshot kept")
     }
+    const saveSize = document.getElementById("saveSize")
+    HintDot.setFeedbackSaveProvider(() => ({ name: "save.json", data: JSON.stringify({ message: document.getElementById("message").value }) }))
+    document.getElementById("captureSave").onclick = async () => {
+      saveSize.textContent = "taking the save..."
+      const size = await HintDot.captureFeedbackSave()
+      saveSize.textContent = size < 0 ? "no save taken: see the log" : `kept: ${size} bytes after gzip`
+    }
     document.getElementById("send").onclick = () => {
       HintDot.sendFeedback(document.getElementById("message").value, document.getElementById("category").value || null,
-        { screen: "playground" }, document.getElementById("details").checked, document.getElementById("attach").checked)
+        { screen: "playground" }, document.getElementById("details").checked, document.getElementById("attach").checked,
+        document.getElementById("attachSave").checked)
+      /* The send takes the kept save too, sent or not. */
+      saveSize.textContent = "no save kept"
       /* The send takes the kept picture, sent or not. */
       picture = markup = null
       markupButton.disabled = true
       show(null, "no screenshot kept")
     }
     document.getElementById("form").onclick = () => {
-      openFeedbackForm(HintDot, { preview: HintDot.captureFeedbackScreenshot(), props: { screen: "playground" } })
+      openFeedbackForm(HintDot, { preview: HintDot.captureFeedbackScreenshot(), save: HintDot.captureFeedbackSave(),
+        props: { screen: "playground" } })
     }
   </script>
 </body>
