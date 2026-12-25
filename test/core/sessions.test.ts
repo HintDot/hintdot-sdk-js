@@ -44,7 +44,7 @@ describe("sessions", () => {
     await sendNow(r.client)
 
     const end = r.transport.events().find((e) => e.name === "session_end")!
-    expect(Object.keys(end.props as object).sort()).toEqual(["duration_ms", "engaged_ms", "reason"])
+    expect(Object.keys(end.props as object).sort()).toEqual(["duration_ms", "engaged_ms", "reason", "start_stage"])
   })
 
   /* Scenario S2. */

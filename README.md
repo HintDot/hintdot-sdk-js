@@ -29,6 +29,7 @@ HintDot.levelStart("1-1")
 HintDot.levelComplete("1-1", 42.5)      // seconds, optional
 HintDot.levelFail("1-1", "fell")        // reason, optional
 HintDot.track("item_bought", { item: "sword", price: 120 })
+HintDot.gameReady()                     // the menu is up: how long the player waited for it
 HintDot.setLoading(true)                // around a load the game waits for, kept out of the frame rate
 HintDot.setOptOut(true)                 // "do not count me" in settings: nothing is sent at all
 HintDot.sendFeedback(text, "bug", { level: "1-1" }, attachDetails, attachScreenshot, attachSave) // from the game's own form
@@ -114,6 +115,7 @@ warning in the console with a `[HintDot]` prefix.
 | `debug` | true on `localhost` and `file:` | Sends queued events every 2 seconds. The server is not told: give a game in development its own app and key. |
 | `reportLevel` | `"warnings"` | `none`, `exceptions` (uncaught errors and rejections), `errors` (adds `console.error`), `warnings` (adds `console.warn`), `logs` (adds every console line). |
 | `collectFps` | `true` | The frame rate, sent on `session_end`. `true` counts the browser's animation frames: the game's own when it draws on each of them (Phaser, PixiJS, Three.js and Unity by default) and slower with a heavy game, but not with a frame rate limit, a loop on `setTimeout` or a paused menu still on screen. `"manual"`: the game calls `HintDot.frame()` once per frame it draws, in Phaser `game.events.on("poststep", () => HintDot.frame())`. `false`: none. |
+| `collectStartup` | `true` | How long the game took until `HintDot.gameReady()`, and whether it got there, sent on `session_end`. `false`: none. |
 | `screenshotSize` | `"medium"` | The long side of a feedback screenshot: `small` (854 pixels), `medium` (1280) or `large` (1920). A smaller game is kept as it is. |
 | `screenshotQuality` | `75` | The JPEG quality of a feedback screenshot, 1 to 100. |
 | `verboseLog` | `false` | Logs every event and send to the console. |

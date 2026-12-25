@@ -197,7 +197,9 @@
           "fps_low": 60,
           "fps_seconds": 2,
           "fps_slow_seconds": 0,
-          "quality": "High"
+          "quality": "High",
+          "start_stage": 3,
+          "start_ready_ms": 2500
         }
       }
     ]

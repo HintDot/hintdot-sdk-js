@@ -179,6 +179,7 @@ export const BASE_CONFIG: ClientConfig = {
   reportLevel: "warnings",
   verboseLog: false,
   collectFps: true,
+  collectStartup: true,
 }
 
 let tabs = 0

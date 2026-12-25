@@ -44,6 +44,25 @@ describe("HintDot in a page", () => {
     expect(sent().map((e) => e.name)).toEqual(["session_start", "before_init"])
   })
 
+  /* Scenarios B2 and B15: the page's own clock, read at the call and not at init. */
+  it("gameReady before init keeps its own time", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(1500)
+    HintDot.gameReady()
+    now.mockReturnValue(9000)
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
+    HintDot.gameReady()
+    HintDot.flush()
+    await settle()
+    window.dispatchEvent(new Event("pagehide"))
+    await settle()
+
+    /* Pages of earlier tests still listen on this window: their sessions end too. */
+    const events = sent() as (Sent & { session_id: string })[]
+    const start = events.find((e) => e.name === "session_start")!
+    const end = events.find((e) => e.name === "session_end" && e.session_id === start.session_id)!
+    expect(end.props).toMatchObject({ start_stage: 3, start_ready_ms: 1500 })
+  })
+
   /* Scenario A2. */
   it("init without a key logs and stays off, a second init is ignored", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})

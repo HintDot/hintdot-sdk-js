@@ -1,3 +1,5 @@
+import type { GameStart } from "./gameStart"
+
 /** A session as last saved: what recovery needs when the page was closed without a word. */
 export interface SessionSnapshot {
   /** The session id (UUID v7). */
@@ -14,6 +16,8 @@ export interface SessionSnapshot {
   frameSeconds?: number[]
   /** The game's quality level as last handed in. */
   quality?: string
+  /** How the game started. Absent in a session that did not begin with its page. */
+  start?: GameStart
   /**
    * The install id and session number the session was played under, so a recovered end goes with them and not
    * with the next page's, which has started its own session by then. Absent in a session saved before 0.1.0.

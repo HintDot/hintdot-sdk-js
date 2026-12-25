@@ -1,5 +1,8 @@
 ## Unreleased
 
+* **How long the game takes to start:** call `HintDot.gameReady()` when the player can play, usually when the menu is up.
+  The session's end carries the time from the opening of the page, and HintDot shows it with the share of players who
+  left while the game was loading. `collectStartup: false` turns it off.
 * **An idea category for feedback:** `sendFeedback(text, "idea")` beside `"bug"` and `"other"`. The examples' form has
   Bug, Idea and Other.
 * **The app's data deleted on HintDot starts the install again:** every batch names the data epoch it was made for. A batch the server

@@ -4,6 +4,7 @@ import { ErrorFilter, type StackFrame } from "./errors"
 import { eventJson, type HintDotEvent } from "./event"
 import { FeedbackRules, LogTail, admitFeedback, feedbackProps, feedbackText, isCategory, type FeedbackCategory } from "./feedback"
 import { FrameStats, addFrameProps } from "./frames"
+import { START_BEGAN, START_READY, addStartProps, readyAt, type GameStart } from "./gameStart"
 import type { Log } from "./host"
 import { anonymousWeekOf, keyHash, uuidV7 } from "./ids"
 import { EventQueue } from "./queue"
@@ -102,6 +103,11 @@ export class HintDotClient {
   private lastEmit = 0
   private loading = false
   private quality: string | null = null
+  /*
+   * How the game started, held while the first session of the page is open. Null in every other session, and on a page
+   * whose player had not allowed collecting when it began: nothing from before a yes is kept.
+   */
+  private gameStart: GameStart | null = null
   /* The device keys the open session's session_start carried: null for a session this page did not start. */
   private startDevice: ReadonlySet<string> | null = null
   private readonly logTail = new LogTail()
@@ -175,6 +181,7 @@ export class HintDotClient {
       this.forget(this.state)
       return
     }
+    if (this.config.collectStartup) this.gameStart = { stage: START_BEGAN, readyMs: null }
     this.begin(this.host.clock.now())
   }
 
@@ -606,6 +613,18 @@ export class HintDotClient {
     }
   }
 
+  /**
+   * The player can play now, usually the menu is up, `ageMs` milliseconds after the page's navigation, null when that
+   * is not known. Sent on `session_end` of the session the page began with, and saved at once. Only the first call
+   * counts. Ignored in any other session, and on a page that began without the player's permission to collect.
+   */
+  gameReady(ageMs: number | null): void {
+    if (!this.open || !this.collecting || !this.gameStart || !this.tracker.current) return
+    if (this.gameStart.stage === START_READY) return
+    this.gameStart = readyAt(ageMs)
+    this.saveSession(this.host.clock.now())
+  }
+
   /** The game's quality level by name, sent on `session_end` beside the frame rate. Empty sends none. */
   setQuality(name: string | null | undefined): void {
     this.quality = name ? cut(String(name), EventRules.maxValueLength) : null
@@ -670,6 +689,7 @@ export class HintDotClient {
   /* Ends this tab's collecting: no session_end. The caller clears the queue and the state. */
   private stopCollecting(): void {
     const ended = this.tracker.end()
+    this.gameStart = null
     if (ended) this.store.saveSession(this.host.tabId, null)
     this.dispatcher.reset()
   }
@@ -856,6 +876,7 @@ export class HintDotClient {
   /* Ends the open session without a session_end: its start went with the app's data. */
   private dropSession(): void {
     this.tracker.end()
+    this.gameStart = null
     this.store.saveSession(this.host.tabId, null)
   }
 
@@ -959,7 +980,8 @@ export class HintDotClient {
   private endSession(reason: string, at: number): void {
     const ended = this.tracker.end()
     if (!ended) return
-    this.withFrames(ended)
+    this.withMeasures(ended)
+    this.gameStart = null
     const props = { ...sessionEndProps(ended, at, reason), ...this.lateDevice() }
     this.emit("session_end", props, at, ended.id, ended.nextSeq)
     this.store.saveSession(this.host.tabId, null)
@@ -968,15 +990,16 @@ export class HintDotClient {
 
   private saveSession(now: number): void {
     const open = this.tracker.current
-    if (open) this.withFrames(open)
+    if (open) this.withMeasures(open)
     this.store.saveSession(this.host.tabId, open)
     this.save()
     this.lastSave = now
   }
 
-  private withFrames(session: SessionSnapshot): void {
+  private withMeasures(session: SessionSnapshot): void {
     if (this.config.collectFps) session.frameSeconds = this.frameStats.histogram()
     if (this.quality) session.quality = this.quality
+    if (this.gameStart) session.start = this.gameStart
     session.owner = this.owner()
   }
 
@@ -1041,8 +1064,8 @@ function levelKey(props: Props): string {
 }
 
 /*
- * duration_ms spans session_start to session_end. engaged_ms is the part the game was active. The frame rate
- * and quality level are the session's as last counted or saved.
+ * duration_ms spans session_start to session_end. engaged_ms is the part the game was active. The frame rate,
+ * quality level and start are the session's as last counted or saved.
  */
 function sessionEndProps(ended: SessionSnapshot, at: number, reason: string): Props {
   const duration = Math.max(0, Math.round(at - ended.startedAt))
@@ -1053,6 +1076,7 @@ function sessionEndProps(ended: SessionSnapshot, at: number, reason: string): Pr
   }
   addFrameProps(ended.frameSeconds, props)
   if (ended.quality) props.quality = ended.quality
+  addStartProps(ended.start, props)
   return props
 }
 

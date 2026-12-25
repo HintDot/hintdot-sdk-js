@@ -58,6 +58,8 @@ export interface ClientConfig {
   verboseLog: boolean
   /** Whether {@link HintDotClient.frame} counts frames, so `session_end` carries the frame rate. */
   collectFps: boolean
+  /** Whether the first session of a page carries how the game started ({@link HintDotClient.gameReady}). */
+  collectStartup: boolean
 }
 
 /** What the core needs from its surroundings. */

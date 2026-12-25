@@ -60,6 +60,11 @@ export interface HintDotOptions {
    */
   collectFps?: boolean | "manual"
   /**
+   * Whether `session_end` carries how long the game took until {@link HintDot.gameReady}, and whether it got there.
+   * Default true.
+   */
+  collectStartup?: boolean
+  /**
    * The long side of a feedback screenshot ({@link HintDot.captureFeedbackScreenshot}): `small` (854 pixels),
    * `medium` (1280, the default) or `large` (1920). A smaller game is kept as it is.
    */
@@ -122,6 +127,11 @@ function random(): number {
   } catch {
     return Math.random()
   }
+}
+
+/* Milliseconds since the page was opened, by a clock that only goes forward. Null without one. */
+function pageAge(): number | null {
+  return typeof performance === "object" && typeof performance.now === "function" ? performance.now() : null
 }
 
 function isLocal(): boolean {
@@ -240,6 +250,7 @@ export const HintDot = {
         reportLevel,
         verboseLog: options.verboseLog === true,
         collectFps,
+        collectStartup: options.collectStartup !== false,
       }, {
         clock: { now: () => Date.now() },
         transport: fetchTransport,
@@ -471,6 +482,18 @@ export const HintDot = {
   /** Marks a load the game blocks on: `true` before, `false` after. Its seconds stay out of the frame rate. */
   setLoading(loading: boolean): void {
     call((c) => c.setLoading(loading === true))
+  },
+
+  /**
+   * Tells the SDK that the player can play now, usually when the menu is up. The time from the opening of the page (in
+   * an iframe, of the game's own page) goes on `session_end`, and HintDot shows it with the share of players who left
+   * before it. Only the first call of a page counts, so it may be called each time the menu opens. Called before
+   * {@link HintDot.init} it keeps its own time. Nothing is sent of a page opened without the player's consent in full
+   * mode, also when they give it before this call.
+   */
+  gameReady(): void {
+    const age = pageAge()
+    call((c) => c.gameReady(age))
   },
 
   /** The game's quality level by name, sent with the frame rate on `session_end`. */
