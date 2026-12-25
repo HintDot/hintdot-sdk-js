@@ -30,8 +30,8 @@ interface Pending {
  * waits for that.
  *
  * The store is asynchronous: every change runs after the ones before it, so a file added and then stored or cleared
- * is never seen out of order. The game's tabs share the store, and a tab loads what the others left. Two tabs may then
- * upload one file, and the server's 409 ends the second.
+ * is never seen out of order. The game's tabs share the store: a tab loads what the others left, and the tab that sent
+ * another's message uploads its files. Two tabs may then upload one file, and the server's 409 ends the second.
  */
 export class AttachmentUploads {
   /** The most screenshots that wait. */
@@ -78,20 +78,7 @@ export class AttachmentUploads {
       if (!this.store) return
       /* Event ids are UUIDv7: by id is by time. */
       for (const key of (await this.store.ids()).sort()) {
-        const kind: Kind = key.startsWith(SAVE_PREFIX) ? "save" : "screenshot"
-        const eventId = kind === "save" ? key.slice(SAVE_PREFIX.length) : key
-        if (this.pending.some((p) => p.eventId === eventId && p.kind === kind)) continue
-        const file = await this.store.get(key)
-        if (!file || (kind === "save" && file.name === undefined)) {
-          await this.store.remove(key)
-          continue
-        }
-        const item: Pending = { eventId, kind, bytes: file.bytes, stored: true, persist: true, ready: file.ready }
-        if (kind === "save") {
-          item.name = file.name
-          item.savedAt = file.savedAt ?? 0
-        }
-        this.pending.push(item)
+        if (!this.has(key)) await this.take(this.store, key)
       }
       this.pending.sort((a, b) => (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0))
       for (const kind of ["screenshot", "save"] as const) {
@@ -138,9 +125,13 @@ export class AttachmentUploads {
     }), () => undefined)
   }
 
-  /** A batch the server stored: its messages' files may go, those of the messages it refused are dropped. */
+  /**
+   * A batch the server stored: its messages' files may go, those of the messages it refused are dropped. The files of
+   * another tab's message are taken from the store: only the tab that sent the batch hears its answer.
+   */
   stored(lines: readonly string[], refused: ReadonlySet<number>): void {
     void this.run(async () => {
+      await this.takeOthers(lines)
       for (const item of [...this.pending]) {
         if (item.ready) continue
         const index = indexOf(lines, item.eventId)
@@ -160,6 +151,7 @@ export class AttachmentUploads {
   /** A batch dropped unsent: its messages will never be stored, so their files go too. */
   dropped(lines: readonly string[]): void {
     void this.run(async () => {
+      await this.takeOthers(lines)
       for (const item of [...this.pending]) {
         if (!item.ready && indexOf(lines, item.eventId) >= 0) await this.forget(item)
       }
@@ -185,8 +177,7 @@ export class AttachmentUploads {
       }
       if (!this.store) return
       for (const key of await this.store.ids()) {
-        const eventId = key.startsWith(SAVE_PREFIX) ? key.slice(SAVE_PREFIX.length) : key
-        if (!kept?.has(eventId)) await this.store.remove(key)
+        if (!kept?.has(partsOf(key).eventId)) await this.store.remove(key)
       }
     })
   }
@@ -263,10 +254,49 @@ export class AttachmentUploads {
     await this.forget(item)
   }
 
-  /* Drops the oldest of a kind when a new one would pass its most. Inside run. */
+  private has(key: string): boolean {
+    return this.pending.some((p) => keyOf(p) === key)
+  }
+
+  /* Adds the stored file `key` to the waiting ones. One that cannot be read is deleted. Inside run. */
+  private async take(store: FileStore, key: string): Promise<void> {
+    const { kind, eventId } = partsOf(key)
+    const file = await store.get(key)
+    if (!file || (kind === "save" && file.name === undefined)) {
+      await store.remove(key)
+      return
+    }
+    const item: Pending = { eventId, kind, bytes: file.bytes, stored: true, persist: true, ready: file.ready }
+    if (kind === "save") {
+      item.name = file.name
+      item.savedAt = file.savedAt ?? 0
+    }
+    this.pending.push(item)
+  }
+
+  /* Takes the files other tabs stored for the messages in `lines`. Inside run. */
+  private async takeOthers(lines: readonly string[]): Promise<void> {
+    if (!this.store) return
+    for (const key of await this.store.ids()) {
+      if (!this.has(key) && indexOf(lines, partsOf(key).eventId) >= 0) await this.take(this.store, key)
+    }
+  }
+
+  /*
+   * Drops the oldest of a kind when a new one would pass its most. A file another tab took and uploaded is gone from
+   * the store and leaves first, with no warning. Inside run.
+   */
   private async makeRoom(kind: Kind): Promise<void> {
-    const waiting = this.pending.filter((p) => p.kind === kind)
+    let waiting = this.pending.filter((p) => p.kind === kind)
     if (waiting.length < most(kind)) return
+    if (this.store) {
+      const kept = new Set(await this.store.ids())
+      for (const item of waiting) {
+        if (item.stored && !kept.has(keyOf(item))) await this.forget(item)
+      }
+      waiting = this.pending.filter((p) => p.kind === kind)
+      if (waiting.length < most(kind)) return
+    }
     this.log.warn(`More than ${most(kind)} feedback ${noun(kind)}${most(kind) === 1 ? "" : "s"} wait to be sent: the oldest was dropped.`)
     await this.forget(waiting[0]!)
   }
@@ -312,6 +342,12 @@ const SAVE_PREFIX = "save:"
 
 function keyOf(item: Pending): string {
   return item.kind === "save" ? SAVE_PREFIX + item.eventId : item.eventId
+}
+
+function partsOf(key: string): { kind: Kind; eventId: string } {
+  return key.startsWith(SAVE_PREFIX)
+    ? { kind: "save", eventId: key.slice(SAVE_PREFIX.length) }
+    : { kind: "screenshot", eventId: key }
 }
 
 function most(kind: Kind): number {
