@@ -8,6 +8,8 @@
     body { margin: 0; background: #111; color: #eee; font: 15px system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; }
     canvas { background: #1d2330; margin-top: 12px; touch-action: none; width: 720px; max-width: 100%; height: auto; }
     .bar { display: flex; gap: 8px; margin: 10px; align-items: center; }
+    /* The time runs in the row of the buttons: digits of one width and room for the longest text, or the buttons move. */
+    #hud { font-variant-numeric: tabular-nums; min-width: 14ch; white-space: nowrap; }
     button { font: inherit; padding: 6px 12px; }
     .setup { color: #9aa3b5; font-size: 13px; max-width: 480px; text-align: center; }
     .setup p { margin: 4px 0; }

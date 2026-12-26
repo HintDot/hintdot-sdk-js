@@ -14,8 +14,7 @@
   when the player presses the report button and returns it for the form's preview. `sendFeedback(..., attachDetails,
   attachScreenshot)` sends it as a JPEG after the message, 1280 pixels on the long side by default (`screenshotSize`,
   `screenshotQuality`). With consent it waits in the browser's IndexedDB until it went, so a tab closed or offline
-  sends it at the next visit. Without consent it lives in memory only. A picture the server would refuse (over 1 MB or
-  4,096 pixels) is not sent, and the message still goes.
+  sends it at the next visit. Without consent it lives in memory only.
 * **The player marks up the screenshot:** `HintDot.HintDotScreenshotMarkup` draws pen strokes and boxes that hide a
   name or a chat, with Undo, on a canvas the game shows in its own editor. `HintDot.setFeedbackScreenshot(markup)`
   replaces the picture, so the original never leaves the device.
@@ -26,10 +25,19 @@
 * **The player's save with the message:** `HintDot.setFeedbackSaveProvider` registers how the SDK gets the game's save
   (a string, an `ArrayBuffer` or a `Uint8Array`, or a promise of one), `HintDot.captureFeedbackSave()` takes it when
   the player presses the report button and resolves with its size after gzip, and `sendFeedback(..., attachSave)`
-  sends it after the message with its name and time. It is compressed with the browser's `CompressionStream`, up to
-  50 MB, and waits in IndexedDB with consent. The examples' form offers "Attach save" with its size, off until the
+  sends it after the message with its name and time. It is compressed with the browser's `CompressionStream`
+  and waits in IndexedDB with consent. The examples' form offers "Attach save" with its size, off until the
   player ticks it, and the playground has a button for it. A save that fails or takes long to upload never holds a
   screenshot: each retries on its own.
+* **The verbose log names the server that gave no answer,** so a forgotten port shows, and says that a message without
+  consent is still waiting to be sent.
+* **A save that takes the game long:** the save provider gets an `AbortSignal`, aborted when nobody needs the save any more.
+  The examples' form lets the player tick a save that is still being made and send without waiting.
+* **`HintDot.discardFeedback()`:** call it when the player closes the form without sending. The picture and the save the
+  SDK took are dropped.
+* **Feedback files wait by size, not by number:** any number of screenshots and saves waits for a connection, up to
+  `maxFeedbackFilesMb`, 200 MB by default. Past it the oldest file goes and its message is still sent. Without consent
+  they wait in memory, at most 25 MB. How large one file may be the service decides, and the console shows its reason.
 * **A screenshot or save the service does not store** (HTTP 409: the app takes none, or the player reached the day's
   limit set in the app's settings) is dropped with a console warning that says so.
 * **`Transport.postFile`** replaces `postJpeg`, for a screenshot and a save. A transport of your own implements it.

@@ -357,6 +357,21 @@ describe("feedback screenshots in a page", () => {
     }])
   })
 
+  /* Scenario P34. */
+  it("a discard drops the picture the page took, and does nothing before init", async () => {
+    fakeCanvas()
+    HintDot.discardFeedback()
+    HintDot.init({ apiKey: "hd_test", mode: "anonymous" })
+    HintDot.captureFeedbackScreenshot(document.createElement("canvas"))
+    HintDot.discardFeedback()
+    HintDot.sendFeedback("Later", "bug", null, false, true)
+    await settle()
+    await settle()
+
+    expect(sent().some((e) => e.name === "feedback")).toBe(true)
+    expect(await uploads()).toEqual([])
+  })
+
   /* Scenario P17. */
   it("a page without a canvas takes no picture, and the message goes alone", async () => {
     const warn = await watchWarnings()

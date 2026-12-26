@@ -19,6 +19,7 @@ interface FormSdk {
   sendFeedback(text: string, category?: "bug" | "idea" | "other" | null, props?: Record<string, unknown> | null,
     attachDetails?: boolean, attachScreenshot?: boolean, attachSave?: boolean): void
   setFeedbackScreenshot(edited: never): void
+  discardFeedback(): void
   HintDotScreenshotMarkup: { create(picture: HTMLCanvasElement | HTMLImageElement | null): FormMarkup | null }
 }
 

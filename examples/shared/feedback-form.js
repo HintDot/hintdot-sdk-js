@@ -150,8 +150,8 @@
    * @param {typeof window.HintDot} hintdot the SDK's HintDot
    * @param {{ preview?: HTMLCanvasElement | null, save?: Promise<number> | null, props?: Record<string, unknown>,
    *   onClose?: (sent: boolean) => void }} options
-   *   `save` is what `HintDot.captureFeedbackSave` returned at the press: the form offers the save with its size once
-   *   it is compressed, unticked. `props` go with the message (the level), `onClose` runs when the form closes, sent or not
+   *   `save` is what `HintDot.captureFeedbackSave` returned at the press: the form offers the save, unticked, and shows
+   *   its size once it is there. `props` go with the message (the level), `onClose` runs when the form closes, sent or not
    */
   /* 245 KB, 2.3 MB: what the form says beside the save. */
   function sizeText(bytes) {
@@ -206,18 +206,19 @@
     /* Off until the player ticks it: the player does not see what a save holds. */
     let attachSave = null
     if (save) {
-      attachSave = element("input", { type: "checkbox", disabled: true })
-      const label = element("span", { textContent: " Taking the save..." })
-      const row = element("div", {}, [
-        element("label", {}, [attachSave, label]),
-        element("div", { className: "hdf-note", textContent: "Your progress, to replay the bug." }),
-      ])
+      attachSave = element("input", { type: "checkbox" })
+      const label = element("span", { textContent: " Attach save" })
+      /* A game may need minutes for its save: the player ticks it and sends without waiting. */
+      const note = element("div", { className: "hdf-note", textContent: "Being prepared, follows your message while the page is open." })
+      const row = element("div", {}, [element("label", {}, [attachSave, label]), note])
       parts.push(row)
       save.then((size) => {
-        if (size < 0) row.remove()
-        else {
-          attachSave.disabled = false
+        if (size < 0) {
+          attachSave.checked = false
+          row.remove()
+        } else {
           label.textContent = ` Attach save (${sizeText(size)})`
+          note.textContent = "Your progress, to replay the bug."
         }
       })
     }
@@ -234,6 +235,8 @@
     keepKeys(veil)
     const close = (sent) => {
       veil.remove()
+      /* The player changed their mind: the picture and the save the SDK took at the press go too. */
+      if (!sent) hintdot.discardFeedback()
       onClose(sent)
     }
     text.oninput = () => {
@@ -248,7 +251,7 @@
       e.preventDefault()
       if (!text.value.trim()) return
       hintdot.sendFeedback(text.value, category.value, props, details.checked, attachShot?.checked === true,
-        attachSave?.checked === true && !attachSave.disabled)
+        attachSave?.checked === true)
       close(true)
     }
     document.body.append(veil)

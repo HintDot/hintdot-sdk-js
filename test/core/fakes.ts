@@ -180,6 +180,7 @@ export const BASE_CONFIG: ClientConfig = {
   verboseLog: false,
   collectFps: true,
   collectStartup: true,
+  maxFeedbackFilesMb: 200,
 }
 
 let tabs = 0

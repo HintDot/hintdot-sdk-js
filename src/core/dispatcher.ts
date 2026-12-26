@@ -1,7 +1,7 @@
 import { BEACON_BYTES, type Clock, type HttpResult, type Log, type RandomSource, type Transport } from "./host"
 import { iso } from "./ids"
 import { EventQueue, utf8Length, type QueuedBatch } from "./queue"
-import { backoff, decide } from "./sendPolicy"
+import { backoff, decide, failure } from "./sendPolicy"
 import { epochOf } from "./state"
 
 /** Where and how a {@link Dispatcher} sends. */
@@ -341,7 +341,7 @@ export class Dispatcher {
       case "retry":
         this.failures++
         this.backoffUntil = now + decision.delayMs
-        this.info(`Sending ${count} event(s) failed (${result.status === 0 ? "no answer" : `HTTP ${result.status}`}): next try in ${seconds(decision.delayMs)}.`)
+        this.info(`Sending ${count} event(s) failed: ${failure(result.status, this.settings.url)}. Next try in ${seconds(decision.delayMs)}.`)
         return
     }
     /*

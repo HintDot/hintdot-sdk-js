@@ -60,6 +60,11 @@ export interface ClientConfig {
   collectFps: boolean
   /** Whether the first session of a page carries how the game started ({@link HintDotClient.gameReady}). */
   collectStartup: boolean
+  /**
+   * The most space, in megabytes, that the pictures and saves of feedback messages take in the file store while they
+   * wait to be sent. Past it the oldest file is dropped with a warning, and its message still goes.
+   */
+  maxFeedbackFilesMb: number
 }
 
 /** What the core needs from its surroundings. */

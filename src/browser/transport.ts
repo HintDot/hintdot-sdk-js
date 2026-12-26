@@ -42,7 +42,7 @@ export const fetchTransport: Transport = {
       const result: HttpResult = { status: response.status }
       const retryAfter = retryAfterMs(response.headers.get("Retry-After"))
       if (retryAfter !== undefined) result.retryAfterMs = retryAfter
-      if (text !== undefined) result.body = text
+      if (text) result.body = text
       return result
     } catch {
       return { status: 0 }
@@ -70,8 +70,9 @@ export const fetchTransport: Transport = {
         referrerPolicy: "strict-origin",
         signal: abort?.signal,
       })
-      await response.text().catch(() => undefined)
+      const text = await response.text().catch(() => undefined)
       const result: HttpResult = { status: response.status }
+      if (text) result.body = text
       const retryAfter = retryAfterMs(response.headers.get("Retry-After"))
       if (retryAfter !== undefined) result.retryAfterMs = retryAfter
       return result

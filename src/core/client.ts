@@ -9,8 +9,8 @@ import type { Log } from "./host"
 import { anonymousWeekOf, keyHash, uuidV7 } from "./ids"
 import { EventQueue } from "./queue"
 import { EventRules, checkEvent, cut, type Props } from "./rules"
-import { AttachmentUploads } from "./attachmentUploads"
-import { SaveRules, cleanSaveName, saveBytes, savedAtOf, type CapturedSave, type HintDotSave } from "./save"
+import { AttachmentUploads, MEGABYTE } from "./attachmentUploads"
+import { cleanSaveName, saveBytes, savedAtOf, type CapturedSave, type HintDotSave, type HintDotSaveProvider } from "./save"
 import { screenshotProblem } from "./screenshot"
 import { SESSION_TIMEOUT_MS, SessionTracker, type SessionOwner, type SessionSnapshot } from "./session"
 import { noQuery, onlyExtensions, parseStack, shortLines } from "./stack"
@@ -84,9 +84,11 @@ export class HintDotClient {
   /* The picture keepScreenshot took for the next message, null when none. */
   private keptScreenshot: Uint8Array | null = null
   /* The game's save provider (setFeedbackSaveProvider), null when none. */
-  private saveProvider: (() => HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>) | null = null
+  private saveProvider: HintDotSaveProvider | null = null
   /* The save captureFeedbackSave took for the next message, resolving once compressed; null when none. */
   private keptSave: Promise<CapturedSave | null> | null = null
+  /* Tells the game that nobody needs the kept save any more, null when there is none. */
+  private keptSaveStop: AbortController | null = null
   private readonly tracker = new SessionTracker()
   private readonly errors = new ErrorFilter()
   /* Warnings and other console lines have caps of their own, so they never crowd out the errors. */
@@ -127,7 +129,8 @@ export class HintDotClient {
     this.queue = new EventQueue(host.store, prefix, host.clock, this.log, host.random)
     const endpoint = config.endpoint.replace(/\/+$/, "")
     this.screenshots = new AttachmentUploads(endpoint, config.apiKey, host.transport, host.files, host.clock,
-      host.isOnline, this.log, host.random, (message) => this.info(message))
+      host.isOnline, this.log, host.random, (message) => this.info(message),
+      config.maxFeedbackFilesMb * MEGABYTE)
     this.dispatcher = new Dispatcher(this.queue, host.transport, host.clock, host.isOnline, host.lock, this.log,
       host.random, {
         url: endpoint + INGEST_PATH,
@@ -177,7 +180,7 @@ export class HintDotClient {
     if (!this.collecting) {
       this.queue.clear()
       this.screenshots.clear()
-      this.keptSave = null
+      this.dropSave()
       this.forget(this.state)
       return
     }
@@ -296,7 +299,9 @@ export class HintDotClient {
     let screenshot = this.keptScreenshot
     this.keptScreenshot = null
     const save = attachSave ? this.keptSave : null
+    if (!attachSave) this.dropSave()
     this.keptSave = null
+    this.keptSaveStop = null
     if (!attachScreenshot) screenshot = null
     else if (screenshot) {
       const refused = screenshotProblem(screenshot)
@@ -352,7 +357,7 @@ export class HintDotClient {
         log,
         text: message.text,
       }))
-      this.info("Holding a feedback message sent without consent.")
+      this.info("A feedback message is waiting to be sent (in memory only: the player gave no consent).")
     }
     /* Without consent the message lives in memory only, and so does its picture. */
     if (screenshot) this.screenshots.addScreenshot(eventId, screenshot, this.collecting)
@@ -362,10 +367,10 @@ export class HintDotClient {
 
   /**
    * Registers the game's save provider, which {@link captureFeedbackSave} calls: it returns the save to attach to a
-   * feedback message, or null when there is none now. It may return a promise, for a save read from IndexedDB. Null
-   * removes the provider.
+   * feedback message, or null when there is none now. It may return a promise, for a save that takes time
+   * ({@link HintDotSaveProvider}). Null removes the provider.
    */
-  setFeedbackSaveProvider(provider: (() => HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>) | null): void {
+  setFeedbackSaveProvider(provider: HintDotSaveProvider | null): void {
     this.saveProvider = typeof provider === "function" ? provider : null
   }
 
@@ -374,11 +379,13 @@ export class HintDotClient {
    * report: by the time they send, a checkpoint may have been written over. Calls the provider now, copies its data,
    * and compresses it with gzip off the game's frame. A new capture replaces the kept one. Kept in memory until the
    * send. Resolves with the size after compression, or -1 when there is none: no provider, a provider that throws or
-   * returns data of another type, no gzip in this browser, or over 50 MB after compression, each with a warning. A
+   * returns data of another type, or no gzip in this browser, each with a warning. A
    * provider that returns null resolves -1 with no warning. Never rejects.
    */
   captureFeedbackSave(): Promise<number> {
     if (!this.open) return Promise.resolve(-1)
+    this.dropSave()
+    const stop = typeof AbortController === "function" ? new AbortController() : null
     const provider = this.saveProvider
     const now = this.host.clock.now()
     let given: HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>
@@ -387,20 +394,36 @@ export class HintDotClient {
       given = null
     } else {
       try {
-        given = provider()
+        given = provider(stop?.signal)
       } catch (e) {
         this.log.warn(`The feedback save provider failed: no save was captured (${e instanceof Error ? e.message : String(e)}).`)
         given = null
       }
     }
-    const captured = this.compressSave(given, now)
+    const captured = this.compressSave(given, now, stop?.signal)
     this.keptSave = captured
+    this.keptSaveStop = stop
     return captured.then((save) => (save ? save.gzip.length : -1))
+  }
+
+  /**
+   * Drops the picture and the save kept for the next {@link sendFeedback}: the player closed the form without sending.
+   * A save the game is still making is told to stop. A message already sent keeps its files.
+   */
+  discardFeedback(): void {
+    this.keptScreenshot = null
+    this.dropSave()
+  }
+
+  private dropSave(): void {
+    this.keptSaveStop?.abort()
+    this.keptSaveStop = null
+    this.keptSave = null
   }
 
   /* The provider's save copied and compressed, null with a warning when it cannot be. Never rejects. */
   private async compressSave(given: HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>,
-    now: number): Promise<CapturedSave | null> {
+    now: number, stop?: AbortSignal): Promise<CapturedSave | null> {
     try {
       /* Copied before any await: the game may change its buffer once the provider returned. */
       const sync = given instanceof Promise ? null : given
@@ -418,12 +441,10 @@ export class HintDotClient {
         return null
       }
       const compressed = await gzip(bytes)
-      if (compressed.length > SaveRules.maxBytes) {
-        this.log.warn(`A feedback save file is larger than ${SaveRules.maxBytes / (1024 * 1024)} MB after compression: it is not sent.`)
-        return null
-      }
       return { gzip: compressed, name: cleanSaveName(save.name), savedAt: savedAtOf(save.savedAt, now) }
     } catch (e) {
+      /* The game stopped making a save nobody needs: no failure. */
+      if (stop?.aborted) return null
       this.log.warn(`A feedback save file could not be read or compressed: it is not sent (${e instanceof Error ? e.message : String(e)}).`)
       return null
     }
@@ -470,7 +491,7 @@ export class HintDotClient {
       this.stopCollecting()
       this.queue.clear()
       this.screenshots.clear()
-      this.keptSave = null
+      this.dropSave()
       this.state = { ...freshState(), consent: "denied", version: this.state.version, build: this.state.build }
       this.store.saveAnswers(this.state)
       this.store.save(this.state)
@@ -499,7 +520,7 @@ export class HintDotClient {
       this.stopCollecting()
       this.queue.clear()
       this.screenshots.clear()
-      this.keptSave = null
+      this.dropSave()
       this.state = { ...freshState(), optedOut: true, version: this.state.version, build: this.state.build }
       this.store.saveAnswers(this.state)
       this.store.save(this.state)
@@ -528,7 +549,7 @@ export class HintDotClient {
       this.stopCollecting()
       this.queue.clear()
       this.screenshots.clear()
-      this.keptSave = null
+      this.dropSave()
       this.forget(stored)
       return
     }

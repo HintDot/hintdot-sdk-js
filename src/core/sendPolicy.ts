@@ -53,3 +53,16 @@ export function backoff(failures: number, random: RandomSource): number {
   ms *= 0.8 + 0.4 * random()
   return Math.round(Math.min(ms, MAX_BACKOFF_MS))
 }
+
+/**
+ * Why a send failed, for the log: the HTTP status, or the server that gave no answer. The address shows the usual
+ * mistake, a forgotten port. Without the path, and without a user and password an address may hold.
+ */
+export function failure(status: number, url: string): string {
+  if (status !== 0) return `HTTP ${status}`
+  try {
+    return `no answer from ${new URL(url).origin}`
+  } catch {
+    return `no answer from ${url}`
+  }
+}

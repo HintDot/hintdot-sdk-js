@@ -1,30 +1,10 @@
 /**
- * The server's rules for a message's screenshot, checked on the device so a picture the server would refuse is
- * never uploaded and the developer sees why in the console.
- */
-export const ScreenshotRules = {
-  /** The largest picture the server takes, in bytes. */
-  maxBytes: 1024 * 1024,
-  /** The longest side the server takes, in pixels. */
-  maxSide: 4096,
-} as const
-
-/**
- * Why the server would refuse `jpeg`, or null when it would take it: not a JPEG, over
- * {@link ScreenshotRules.maxBytes}, or a side over {@link ScreenshotRules.maxSide}. Reads only the header.
+ * Why `jpeg` is not uploaded, or null when it is a JPEG. Reads only the header. How large it may be is the server's
+ * to say, so its limit can change without a new version of the game.
  */
 export function screenshotProblem(jpeg: Uint8Array | null | undefined): string | null {
-  const notJpeg = "A feedback screenshot is not a JPEG: it is not sent."
-  if (!jpeg || jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) return notJpeg
-  if (jpeg.length > ScreenshotRules.maxBytes) {
-    return `A feedback screenshot is larger than ${ScreenshotRules.maxBytes / 1024} KB: it is not sent.`
-  }
-  const size = jpegSize(jpeg)
-  if (!size) return notJpeg
-  if (size.width > ScreenshotRules.maxSide || size.height > ScreenshotRules.maxSide) {
-    return `A feedback screenshot is larger than ${ScreenshotRules.maxSide} pixels on a side: it is not sent.`
-  }
-  return null
+  const signed = jpeg && jpeg.length >= 4 && jpeg[0] === 0xff && jpeg[1] === 0xd8 && jpeg[2] === 0xff
+  return signed && jpegSize(jpeg) ? null : "A feedback screenshot is not a JPEG: it is not sent."
 }
 
 /** The size a JPEG's frame header (SOF) declares. Null when the bytes hold no frame header before the image data. */

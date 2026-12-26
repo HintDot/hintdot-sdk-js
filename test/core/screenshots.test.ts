@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { FeedbackRules } from "../../src/core/feedback"
-import { ScreenshotRules, jpegSize, screenshotProblem } from "../../src/core/screenshot"
-import { AttachmentUploads } from "../../src/core/attachmentUploads"
+import { jpegSize, screenshotProblem } from "../../src/core/screenshot"
 import type { HttpResult } from "../../src/core/host"
 import { MAX_BACKOFF_MS } from "../../src/core/sendPolicy"
 import { rig, sendNow, type Rig } from "./fakes"
@@ -19,8 +18,8 @@ function jpeg(width = 1280, height = 720, size = 64, mark = 1): Uint8Array {
 const isMessage = (e: Record<string, unknown>) => e.name === FeedbackRules.eventName
 
 /* A started client in full mode with consent, its first batch sent. */
-async function collecting(): Promise<Rig> {
-  const r = rig({ mode: "full" })
+async function collecting(maxFeedbackFilesMb = 200): Promise<Rig> {
+  const r = rig({ mode: "full", maxFeedbackFilesMb })
   r.client.setConsent(true)
   await sendNow(r.client)
   return r
@@ -181,19 +180,78 @@ describe("feedback screenshots", () => {
     expect(r.transport.jpegs).toHaveLength(2)
   })
 
-  /* Scenario P15: at most three wait. */
-  it("at most three pictures wait, the oldest dropped", async () => {
-    const r = await collecting()
+  const MB = 1024 * 1024
+
+  /* Sends `count` messages offline, each with a picture of `size` bytes marked 1, 2, 3... */
+  async function sendPictures(r: Rig, count: number, size: number): Promise<void> {
     r.online.value = false
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= count; i++) {
       r.clock.advance(20_000)
-      r.client.keepScreenshot(jpeg(1280, 720, 64, i))
+      r.client.keepScreenshot(jpeg(1280, 720, size, i))
       r.client.sendFeedback(`message ${i}`, null, null, false, true)
     }
     await r.client.tick()
+  }
 
-    expect(r.pictures.values.size).toBe(AttachmentUploads.maxScreenshots)
-    expect(r.log.warnings.some((w) => w.includes("the oldest was dropped"))).toBe(true)
+  /* The marks of the pictures uploaded once the device is online again, in their order. */
+  async function uploadedMarks(r: Rig, client = r.client): Promise<number[]> {
+    r.online.value = true
+    for (let i = 0; i < 12; i++) await sendNow(client)
+    return r.transport.jpegs.map((j) => j.jpeg[6]!)
+  }
+
+  /* Scenario P15: no number of files is too many. */
+  it("every picture waits while their size fits", async () => {
+    const r = await collecting()
+    await sendPictures(r, 10, 1000)
+
+    expect(r.pictures.values.size).toBe(10)
+    expect(r.log.warnings).toEqual([])
+    expect(await uploadedMarks(r)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  })
+
+  /* Scenario P30: past the size in the store the oldest file goes, its text does not. */
+  it("past the size in the store the oldest file goes and its text stays", async () => {
+    const r = await collecting(1)
+    await sendPictures(r, 3, MB * 0.4)
+
+    expect(r.pictures.values.size).toBe(2)
+    expect(r.log.warnings).toHaveLength(1)
+    expect(r.log.warnings[0]).toContain("more than 1 MB")
+    expect(await uploadedMarks(r)).toEqual([2, 3])
+    expect(r.transport.events().filter(isMessage)).toHaveLength(3)
+  })
+
+  /* Scenario P30: the newest message's file is kept whatever its size, or it could never be sent. */
+  it("the newest message's file is kept whatever its size", async () => {
+    const r = await collecting(1)
+    await sendPictures(r, 2, MB * 3)
+
+    expect(r.pictures.values.size).toBe(1)
+    expect(await uploadedMarks(r)).toEqual([2])
+  })
+
+  /* Scenario P30: the files an earlier page left count too, the oldest first. */
+  it("files of an earlier page count too", async () => {
+    const r = await collecting()
+    await sendPictures(r, 3, MB * 0.4)
+    r.client.quit()
+    const next = r.reopen({ maxFeedbackFilesMb: 1 })
+    await next.tick()
+
+    expect(r.pictures.values.size).toBe(2)
+    expect(await uploadedMarks(r, next)).toEqual([2, 3])
+  })
+
+  /* Scenario P30: without consent the files are in memory, at most 25 MB of them. */
+  it("without consent the files in memory take at most 25 MB", async () => {
+    const r = rig({ mode: "full" })
+    await sendPictures(r, 3, MB * 10)
+
+    expect(r.log.warnings).toHaveLength(1)
+    expect(r.log.warnings[0]).toContain("more than 25 MB")
+    expect(r.pictures.values.size).toBe(0)
+    expect(await uploadedMarks(r)).toEqual([2, 3])
   })
 
   /* Scenario P15: a "no" or an opt-out deletes them with the queue. */
@@ -311,18 +369,28 @@ describe("feedback screenshots", () => {
   })
 
   /* Scenario P18. */
-  it("a picture the server would refuse is not uploaded, and the message goes", async () => {
+  it("a picture that is no JPEG is not uploaded, and the message goes", async () => {
     const r = await collecting()
-    const refused = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), jpeg(4097, 100), jpeg(1280, 720, ScreenshotRules.maxBytes + 1)]
-    for (const picture of refused) {
-      r.clock.advance(20_000)
-      r.client.keepScreenshot(picture)
-      await sendWithPicture(r)
-    }
+    r.client.keepScreenshot(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))
+    await sendWithPicture(r)
 
     expect(r.transport.jpegs).toEqual([])
-    expect(r.log.warnings.filter((w) => w.includes("screenshot"))).toHaveLength(3)
-    expect(r.transport.events().filter(isMessage)).toHaveLength(3)
+    expect(r.log.warnings).toHaveLength(1)
+    expect(r.log.warnings[0]).toContain("not a JPEG")
+  })
+
+  /* Scenario P18: how large a picture may be is the server's to say, and its reason reaches the developer. */
+  it("the server decides how large a picture may be", async () => {
+    const r = await collecting()
+    r.transport.jpegAnswers.push({ status: 413, body: `{"success":false,"message":"This file is at most 10 MB."}` })
+    r.client.keepScreenshot(jpeg(9000, 100, 12 * MB))
+    await sendWithPicture(r)
+    r.clock.advance(MAX_BACKOFF_MS)
+    await r.client.tick()
+
+    expect(r.transport.jpegs, "offered once").toHaveLength(1)
+    expect(r.log.warnings.at(-1)).toContain("HTTP 413")
+    expect(r.log.warnings.at(-1)).toContain("This file is at most 10 MB.")
   })
 
   /* Scenario P18: the size comes from the frame header, past the segments before it. */

@@ -90,7 +90,13 @@ reportButton.onclick = () => {
 }
 // on Send
 HintDot.sendFeedback(form.text, "bug", { level }, form.attachDetails, form.attachScreenshot, form.attachSave)
+// on Cancel: the picture and the save the SDK took go at once
+HintDot.discardFeedback()
 ```
+
+A game that needs seconds or minutes for its save returns a promise. The message never waits: the save follows it once it
+is there, while the page is open. `signal` is aborted when nobody needs the save any more:
+`HintDot.setFeedbackSaveProvider(async (signal) => ({ name: "world.json", data: await saveWorld(signal) }))`.
 
 `data` is a string, an `ArrayBuffer` or a `Uint8Array`, and the provider may return a promise, for a save read from
 IndexedDB. The data is copied at once and compressed with the browser's `CompressionStream` (Chrome 80, Firefox 113,
@@ -118,6 +124,7 @@ warning in the console with a `[HintDot]` prefix.
 | `collectStartup` | `true` | How long the game took until `HintDot.gameReady()`, and whether it got there, sent on `session_end`. `false`: none. |
 | `screenshotSize` | `"medium"` | The long side of a feedback screenshot: `small` (854 pixels), `medium` (1280) or `large` (1920). A smaller game is kept as it is. |
 | `screenshotQuality` | `75` | The JPEG quality of a feedback screenshot, 1 to 100. |
+| `maxFeedbackFilesMb` | `200` | The most space, in MB, that feedback screenshots and saves take in the browser's storage while they wait to be sent. Past it the oldest file goes, its message is still sent. The browser may allow less. Without consent they wait in memory, at most 25 MB. |
 | `verboseLog` | `false` | Logs every event and send to the console. |
 | `endpoint` | `https://api.hintdot.com` | |
 

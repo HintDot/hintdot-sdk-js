@@ -12,10 +12,17 @@ export interface HintDotSave {
   savedAt?: number | Date | null
 }
 
-/** The rules of a save, checked on the device as the server checks them. */
+/**
+ * Gives the player's save, or null when there is none now. A promise is for a save read from IndexedDB or one the game
+ * needs seconds or minutes to make: the message never waits for it, the save follows once it is there, while the page
+ * lives. `signal` is aborted when nobody needs the save any more, so the game may stop making it. Undefined in a browser
+ * without `AbortController`.
+ */
+export type HintDotSaveProvider =
+  (signal?: AbortSignal) => HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>
+
+/** The rules of a save's name. How large a save may be is the server's to say. */
 export const SaveRules = {
-  /** The largest save the server takes, after compression, in bytes. */
-  maxBytes: 50 * 1024 * 1024,
   /** As the server's file name column. */
   maxNameLength: 100,
 } as const

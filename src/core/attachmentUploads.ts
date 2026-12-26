@@ -1,18 +1,22 @@
 import type { Clock, FileStore, HttpResult, Log, RandomSource, Transport } from "./host"
 import type { CapturedSave } from "./save"
-import { backoff } from "./sendPolicy"
+import { backoff, failure } from "./sendPolicy"
 
 type Kind = "screenshot" | "save"
+
+export const MEGABYTE = 1024 * 1024
 
 interface Pending {
   eventId: string
   kind: Kind
-  /* The file to send; null for a save still being compressed. */
+  /* The file to send; null for one in the file store, read from there when it goes, and for a save still compressing. */
   bytes: Uint8Array | null
+  /* Its size in bytes, 0 for a save still compressing. */
+  size: number
   /* A save's name and time. */
   name?: string
   savedAt?: number
-  /* Written to the file store: deleted from it when the file goes. */
+  /* In the file store, not in memory: deleted from it when the file goes. */
   stored: boolean
   /* Whether it should be written once its bytes are there: its message is in the stored queue. */
   persist: boolean
@@ -25,19 +29,20 @@ interface Pending {
  * once the server stored its message ({@link stored}), never before, because the server takes a file only for a
  * message it has. A message dropped or refused takes its files with it. With consent a file also waits in the file
  * store, so a page closed or offline sends it at the next load. Without consent it lives in memory only and is lost
- * with the page. At most {@link AttachmentUploads.maxScreenshots} screenshots and {@link AttachmentUploads.maxSaves}
- * save wait: a further one drops the oldest of its kind. A save may still be compressing when its message is sent: it
- * waits for that.
+ * with the page. Any number may wait: what is bounded is their size, `maxStored` in the store and
+ * {@link AttachmentUploads.maxInMemory} in memory. Past it the oldest go, never the newest message's. How large one
+ * file may be is the server's to say. A save may still be compressing when its message is sent: it waits for that.
  *
  * The store is asynchronous: every change runs after the ones before it, so a file added and then stored or cleared
  * is never seen out of order. The game's tabs share the store: a tab loads what the others left, and the tab that sent
  * another's message uploads its files. Two tabs may then upload one file, and the server's 409 ends the second.
  */
 export class AttachmentUploads {
-  /** The most screenshots that wait. */
-  static readonly maxScreenshots = 3
-  /** The most saves that wait: each may be 50 MB. */
-  static readonly maxSaves = 1
+  /**
+   * The most bytes that wait in memory, without consent or when the store failed: more could get a page on a phone
+   * closed for lack of memory. Fixed, unlike the size in the store.
+   */
+  static readonly maxInMemory = 25 * MEGABYTE
 
   private readonly pending: Pending[] = []
   private work: Promise<void> = Promise.resolve()
@@ -55,6 +60,8 @@ export class AttachmentUploads {
     private readonly log: Log,
     private readonly random: RandomSource,
     private readonly info: (message: string) => void,
+    /* The most bytes that wait in the store. */
+    private readonly maxStored: number,
   ) {}
 
   /** How many screenshots wait in this page, in memory and in the store. */
@@ -76,16 +83,11 @@ export class AttachmentUploads {
   load(): Promise<void> {
     return this.run(async () => {
       if (!this.store) return
-      /* Event ids are UUIDv7: by id is by time. */
-      for (const key of (await this.store.ids()).sort()) {
+      for (const key of await this.store.ids()) {
         if (!this.has(key)) await this.take(this.store, key)
       }
-      this.pending.sort((a, b) => (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0))
-      for (const kind of ["screenshot", "save"] as const) {
-        while (this.pending.filter((p) => p.kind === kind).length > most(kind)) {
-          await this.forget(this.pending.find((p) => p.kind === kind)!)
-        }
-      }
+      this.sortByTime()
+      await this.trim()
     })
   }
 
@@ -95,10 +97,10 @@ export class AttachmentUploads {
    */
   addScreenshot(eventId: string, jpeg: Uint8Array, persist: boolean): void {
     void this.run(async () => {
-      await this.makeRoom("screenshot")
-      const item: Pending = { eventId, kind: "screenshot", bytes: jpeg, stored: false, persist, ready: false }
+      const item: Pending = { eventId, kind: "screenshot", bytes: jpeg, size: jpeg.length, stored: false, persist, ready: false }
       this.pending.push(item)
       await this.write(item)
+      await this.trim()
     })
   }
 
@@ -107,9 +109,8 @@ export class AttachmentUploads {
    * null when the capture failed: the save is then dropped. `persist` writes it to the store once compressed.
    */
   addSave(eventId: string, save: Promise<CapturedSave | null>, persist: boolean): void {
-    const item: Pending = { eventId, kind: "save", bytes: null, stored: false, persist, ready: false }
-    void this.run(async () => {
-      await this.makeRoom("save")
+    const item: Pending = { eventId, kind: "save", bytes: null, size: 0, stored: false, persist, ready: false }
+    void this.run(() => {
       this.pending.push(item)
     })
     void save.then((captured) => this.run(async () => {
@@ -119,9 +120,11 @@ export class AttachmentUploads {
         return
       }
       item.bytes = captured.gzip
+      item.size = captured.gzip.length
       item.name = captured.name
       item.savedAt = captured.savedAt
       await this.write(item)
+      await this.trim()
     }), () => undefined)
   }
 
@@ -142,8 +145,7 @@ export class AttachmentUploads {
           continue
         }
         item.ready = true
-        /* Not written: still ready in this page. A next load that finds it waiting drops it with the oldest. */
-        if (item.stored) await this.write(item)
+        await this.markReady(item)
       }
     })
   }
@@ -198,18 +200,19 @@ export class AttachmentUploads {
     try {
       await this.work
       if (this.stopped) return
-      const item = this.pending.find((p) => p.kind === kind && p.ready && p.bytes !== null)
-      if (!item || !this.isOnline()) return
+      const next = await this.next(kind)
+      if (!next) return
+      const { item, bytes } = next
       let result: HttpResult
       try {
         result = item.kind === "screenshot"
           ? await this.transport.postFile(`${this.endpoint}/v1/feedback/${item.eventId}/screenshot`, this.apiKey,
-            "image/jpeg", null, item.bytes!)
+            "image/jpeg", null, bytes)
           : await this.transport.postFile(`${this.endpoint}/v1/feedback/${item.eventId}/save`, this.apiKey,
             "application/gzip", {
               "X-File-Name": encodeURIComponent(item.name ?? "save"),
               "X-Saved-At": new Date(item.savedAt ?? 0).toISOString(),
-            }, item.bytes!)
+            }, bytes)
       } catch {
         result = { status: 0 }
       }
@@ -246,12 +249,37 @@ export class AttachmentUploads {
       let delay = backoff(lane.failures, this.random)
       if (result.retryAfterMs !== undefined && result.retryAfterMs > delay) delay = result.retryAfterMs
       lane.backoffUntil = this.clock.now() + delay
-      this.info(`Sending a feedback ${what} failed (${status === 0 ? "no answer" : `HTTP ${status}`}): next try in ${Math.ceil(delay / 1000)} s.`)
+      this.info(`Sending a feedback ${what} failed: ${failure(status, this.endpoint)}. Next try in ${Math.ceil(delay / 1000)} s.`)
       return
     }
-    this.log.warn(`The server refused a feedback ${what} with HTTP ${status}: it was dropped.`)
+    this.log.warn(`The server refused a feedback ${what} with HTTP ${status}: it was dropped.${reason(result.body)}`)
     lane.failures = 0
     await this.forget(item)
+  }
+
+  /*
+   * The oldest file of a kind that may go, with its bytes: null when none may, or while offline. One in the store is
+   * read only now, so the waiting files take no memory. One that is gone from it was uploaded by another tab.
+   */
+  private async next(kind: Kind): Promise<{ item: Pending; bytes: Uint8Array } | null> {
+    if (!this.isOnline()) return null
+    let found: { item: Pending; bytes: Uint8Array } | null = null
+    await this.run(async () => {
+      for (const item of this.pending.filter((p) => p.kind === kind && p.ready && (p.stored || p.bytes !== null))) {
+        const bytes = item.bytes ?? (await this.store?.get(keyOf(item)))?.bytes
+        if (bytes) {
+          found = { item, bytes }
+          return
+        }
+        await this.forget(item)
+      }
+    })
+    return found
+  }
+
+  /* Oldest first. Event ids are UUIDv7: by id is by time. */
+  private sortByTime(): void {
+    this.pending.sort((a, b) => (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0))
   }
 
   private has(key: string): boolean {
@@ -266,7 +294,7 @@ export class AttachmentUploads {
       await store.remove(key)
       return
     }
-    const item: Pending = { eventId, kind, bytes: file.bytes, stored: true, persist: true, ready: file.ready }
+    const item: Pending = { eventId, kind, bytes: null, size: file.bytes.length, stored: true, persist: true, ready: file.ready }
     if (kind === "save") {
       item.name = file.name
       item.savedAt = file.savedAt ?? 0
@@ -277,28 +305,41 @@ export class AttachmentUploads {
   /* Takes the files other tabs stored for the messages in `lines`. Inside run. */
   private async takeOthers(lines: readonly string[]): Promise<void> {
     if (!this.store) return
+    let took = false
     for (const key of await this.store.ids()) {
-      if (!this.has(key) && indexOf(lines, partsOf(key).eventId) >= 0) await this.take(this.store, key)
+      if (this.has(key) || indexOf(lines, partsOf(key).eventId) < 0) continue
+      await this.take(this.store, key)
+      took = true
     }
+    if (took) this.sortByTime()
+  }
+
+  /* Drops the oldest files past the size in the store and the size in memory. Inside run. */
+  private async trim(): Promise<void> {
+    await this.trimTo((p) => p.stored, this.maxStored, "in the browser's storage")
+    await this.trimTo((p) => p.bytes !== null, AttachmentUploads.maxInMemory, "in memory")
   }
 
   /*
-   * Drops the oldest of a kind when a new one would pass its most. A file another tab took and uploaded is gone from
-   * the store and leaves first, with no warning. Inside run.
+   * The newest message's files stay whatever their size: dropped here, they could never be sent. Of one older message
+   * the save goes before the picture, which is the smaller and says more by itself. A file another tab took and
+   * uploaded is gone from the store and leaves first, with no warning. Inside run.
    */
-  private async makeRoom(kind: Kind): Promise<void> {
-    let waiting = this.pending.filter((p) => p.kind === kind)
-    if (waiting.length < most(kind)) return
+  private async trimTo(there: (item: Pending) => boolean, most: number, where: string): Promise<void> {
+    const over = () => this.pending.filter(there).reduce((sum, p) => sum + p.size, 0) > most
+    if (!over()) return
     if (this.store) {
       const kept = new Set(await this.store.ids())
-      for (const item of waiting) {
-        if (item.stored && !kept.has(keyOf(item))) await this.forget(item)
-      }
-      waiting = this.pending.filter((p) => p.kind === kind)
-      if (waiting.length < most(kind)) return
+      for (const item of this.pending.filter((p) => p.stored && !kept.has(keyOf(p)))) await this.forget(item)
     }
-    this.log.warn(`More than ${most(kind)} feedback ${noun(kind)}${most(kind) === 1 ? "" : "s"} wait to be sent: the oldest was dropped.`)
-    await this.forget(waiting[0]!)
+    while (over()) {
+      const newest = this.pending[this.pending.length - 1]!.eventId
+      const oldest = this.pending.find((p) => there(p) && p.eventId !== newest)
+      if (!oldest) return
+      const dropped = this.pending.find((p) => there(p) && p.eventId === oldest.eventId && p.kind === "save") ?? oldest
+      this.log.warn(`The feedback files waiting ${where} take more than ${Math.floor(most / MEGABYTE)} MB: the oldest ${noun(dropped.kind)} was dropped, its message is still sent.`)
+      await this.forget(dropped)
+    }
   }
 
   /* Writes an item that should be kept, once it has its bytes. A file that cannot be written waits in memory. Inside run. */
@@ -308,7 +349,18 @@ export class AttachmentUploads {
       ? { bytes: item.bytes, ready: item.ready, name: item.name ?? "save", savedAt: item.savedAt ?? 0 }
       : { bytes: item.bytes, ready: item.ready }
     item.stored = this.store !== null && await this.store.put(keyOf(item), file)
-    if (!item.stored) this.info(`A feedback ${noun(item.kind)} could not be kept in the browser's storage: it waits in memory.`)
+    if (item.stored) item.bytes = null
+    else this.info(`A feedback ${noun(item.kind)} could not be kept in the browser's storage: it waits in memory.`)
+  }
+
+  /*
+   * Marks a file in the store as one whose message was stored, so a next load uploads it at once. Not written: it is
+   * still ready in this page, and a next load drops it once it is the oldest. Inside run.
+   */
+  private async markReady(item: Pending): Promise<void> {
+    if (!item.stored || !this.store) return
+    const file = await this.store.get(keyOf(item))
+    if (file) await this.store.put(keyOf(item), { ...file, ready: true })
   }
 
   /* Runs `task` after every one asked for before it. Never rejects. */
@@ -350,12 +402,21 @@ function partsOf(key: string): { kind: Kind; eventId: string } {
     : { kind: "screenshot", eventId: key }
 }
 
-function most(kind: Kind): number {
-  return kind === "screenshot" ? AttachmentUploads.maxScreenshots : AttachmentUploads.maxSaves
-}
-
 function noun(kind: Kind): string {
   return kind === "screenshot" ? "screenshot" : "save file"
+}
+
+/* The server's own words from its answer, such as how large a file may be. Empty when it gave none. */
+function reason(body: string | undefined): string {
+  if (!body) return ""
+  try {
+    const answer: unknown = JSON.parse(body)
+    const message = answer && typeof answer === "object" ? (answer as Record<string, unknown>).message : null
+    return typeof message === "string" && message ? ` ${message}` : ""
+  } catch {
+    /* Not the server's JSON: a proxy's page. */
+    return ""
+  }
 }
 
 /* The index of the line that is the event `eventId`, -1 when none. */

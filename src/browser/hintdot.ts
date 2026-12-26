@@ -4,7 +4,7 @@ import type { FeedbackCategory } from "../core/feedback"
 import type { Log } from "../core/host"
 import { keyHash, uuidV7 } from "../core/ids"
 import type { HintDotConsent } from "../core/state"
-import type { HintDotSave } from "../core/save"
+import type { HintDotSaveProvider } from "../core/save"
 import { deviceProps } from "./device"
 import { hookConsole, hookErrors, reportThrown } from "./errorHooks"
 import { liveTabs, sendLock } from "./locks"
@@ -71,7 +71,16 @@ export interface HintDotOptions {
   screenshotSize?: HintDotScreenshotSize
   /** The JPEG quality of a feedback screenshot, 1 to 100. Default 75. */
   screenshotQuality?: number
+  /**
+   * The most space, in megabytes, that feedback screenshots and saves take in the browser's storage while they wait to
+   * be sent, without a connection for example. Default 200. Past it the oldest file is dropped with a console warning,
+   * and its message still goes. The browser may allow less. Without consent they wait in memory, at most 25 MB.
+   */
+  maxFeedbackFilesMb?: number
 }
+
+/** The space for waiting feedback files when the game sets none, in megabytes. */
+export const DEFAULT_MAX_FEEDBACK_FILES_MB = 200
 
 /** The JPEG quality of a feedback screenshot when the game sets none. */
 export const DEFAULT_SCREENSHOT_QUALITY = 75
@@ -99,7 +108,7 @@ let frameWarned = false
 let screenshotSide: number = SCREENSHOT_SIZES.medium
 let screenshotQuality = DEFAULT_SCREENSHOT_QUALITY
 /* The game's save provider, kept from before init and handed to the client it starts. */
-let saveProvider: (() => HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>) | null = null
+let saveProvider: HintDotSaveProvider | null = null
 
 /* Runs a call on the started client, or keeps it until init. Analytics never breaks the game. */
 function call(run: (c: HintDotClient) => void): void {
@@ -251,6 +260,8 @@ export const HintDot = {
         verboseLog: options.verboseLog === true,
         collectFps,
         collectStartup: options.collectStartup !== false,
+        maxFeedbackFilesMb: options.maxFeedbackFilesMb !== undefined && options.maxFeedbackFilesMb > 0
+          ? options.maxFeedbackFilesMb : DEFAULT_MAX_FEEDBACK_FILES_MB,
       }, {
         clock: { now: () => Date.now() },
         transport: fetchTransport,
@@ -396,7 +407,9 @@ export const HintDot = {
   /**
    * Registers the game's save provider, which {@link captureFeedbackSave} calls: it returns the player's save, its
    * `data` a string (a `localStorage` save), an `ArrayBuffer` or a `Uint8Array`, or null when there is none now. It may
-   * return a promise, for a save read from IndexedDB. A game that can serialise its state at any moment returns a
+   * return a promise, for a save read from IndexedDB or one that takes the game long to make: the message goes at once
+   * and the save follows it, while the page lives. Its argument is an `AbortSignal`, aborted when nobody needs the save any
+   * more. A game that can serialise its state at any moment returns a
    * fresh snapshot, so the developer loads the game where the player was. May be called before {@link init}. Null
    * removes it.
    *
@@ -404,7 +417,7 @@ export const HintDot = {
    * HintDot.setFeedbackSaveProvider(() => ({ name: "save.json", data: localStorage.getItem("mygame.save") ?? "" }))
    * ```
    */
-  setFeedbackSaveProvider(provider: (() => HintDotSave | null | undefined | Promise<HintDotSave | null | undefined>) | null): void {
+  setFeedbackSaveProvider(provider: HintDotSaveProvider | null): void {
     saveProvider = typeof provider === "function" ? provider : null
     client?.setFeedbackSaveProvider(saveProvider)
   },
@@ -417,7 +430,7 @@ export const HintDot = {
    * "Attach save (2.3 MB)", or -1 when there is none.
    *
    * A save may hold the player's name or what they typed, so the form's check is off until the player ticks it. The
-   * service takes up to 50 MB after compression: a larger save is not sent, with a console warning, and the message
+   * service takes up to 50 MB after compression: it refuses a larger one, with a console warning, and the message
    * still goes. Without consent it is kept in memory only. A save the developer downloads came through the game's
    * public key: load it as the player's word, never with code that runs what it holds (`eval`). Resolves -1 before
    * {@link init}. Never rejects.
@@ -433,6 +446,14 @@ export const HintDot = {
       log.warn(`A feedback save was not taken: ${e instanceof Error ? e.message : String(e)}.`)
       return Promise.resolve(-1)
     }
+  },
+
+  /**
+   * The player closed the form without sending: drops the picture and the save the captures took. A save the game is
+   * still making is told to stop. A message already sent keeps its files. Does nothing before {@link init}.
+   */
+  discardFeedback(): void {
+    client?.discardFeedback()
   },
 
   /** The player's marks on a feedback screenshot, for the game's own editor. */

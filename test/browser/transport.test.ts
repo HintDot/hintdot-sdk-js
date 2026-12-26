@@ -33,6 +33,13 @@ describe("the fetch transport", () => {
     expect(await fetchTransport.postFile("https://x.test", "hd_key", "image/jpeg", null, jpeg)).toEqual({ status: 0 })
   })
 
+  /* Scenario P18: why the server refused a file reaches the SDK, for its warning. */
+  it("hands over the server's answer to a refused file", async () => {
+    const body = `{"message":"This file is at most 10 MB."}`
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 413, text: async () => body, headers: { get: () => null } })))
+    expect(await fetchTransport.postFile("https://x.test", "hd_key", "image/jpeg", null, new Uint8Array(1))).toEqual({ status: 413, body })
+  })
+
   /* Scenario P27: a save goes as gzip with its name and time in headers, never with keepalive. */
   it("posts a save as application/gzip with its name and time", async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ status: 201, text: async () => "", headers: { get: () => null } }))
