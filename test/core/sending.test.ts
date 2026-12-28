@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { DEBUG_SEND_INTERVAL_MS, SEND_INTERVAL_MS } from "../../src/core/client"
-import { FIRST_BACKOFF_MS, MAX_BACKOFF_MS, backoff, decide } from "../../src/core/sendPolicy"
+import { FIRST_BACKOFF_MS, MAX_BACKOFF_MS, backoff, decide, failure } from "../../src/core/sendPolicy"
 import { rig, seeded, sendNow } from "./fakes"
 
 describe("sending", () => {
@@ -205,6 +205,18 @@ describe("sending", () => {
     const status = r.client.status()
     expect(status.sending.lastStatus).toBe(503)
     expect(status.sending.retryAt).toBeGreaterThan(r.clock.time)
+  })
+
+  /* Scenario D1: the address in the log shows a forgotten port, and never a password. */
+  it("a failure names the server that gave no answer", async () => {
+    expect(failure(0, "http://192.0.2.10/v1/events")).toBe("no answer from http://192.0.2.10")
+    expect(failure(0, "http://me:secret@host:8080/v1/events")).toBe("no answer from http://host:8080")
+    expect(failure(503, "http://host")).toBe("HTTP 503")
+
+    const r = rig({ verboseLog: true })
+    r.transport.answers = [{ status: 0 }]
+    await sendNow(r.client)
+    expect(r.log.infos.some((m) => m.startsWith("Sending 1 event(s) failed: no answer from https://api.example.test. Next try in "))).toBe(true)
   })
 
   /* Scenario D1. */

@@ -39,6 +39,8 @@ function client(overrides: Partial<ClientConfig>) {
     clock,
     transport,
     store: new FakeStore(),
+    files: null,
+    gzip: null,
     log: new TestLog(),
     random: seeded(7),
     isOnline: () => true,
@@ -58,6 +60,7 @@ function client(overrides: Partial<ClientConfig>) {
 /* Plays one session: a level failed and won, an error, a custom event, frames, then the page closes. */
 async function play(sdk: HintDotClient, clock: FakeClock) {
   sdk.setQuality("High")
+  sdk.gameReady(2500)
   for (let i = 0; i < 3 * 60; i++) {
     clock.advance(1000 / 60)
     sdk.frame()

@@ -1,5 +1,5 @@
 import type { SendLock } from "./dispatcher"
-import type { Clock, KeyValueStore, Log, RandomSource, Transport } from "./host"
+import type { Clock, KeyValueStore, Log, FileStore, RandomSource, Transport } from "./host"
 
 /**
  * How the SDK identifies the player.
@@ -58,6 +58,13 @@ export interface ClientConfig {
   verboseLog: boolean
   /** Whether {@link HintDotClient.frame} counts frames, so `session_end` carries the frame rate. */
   collectFps: boolean
+  /** Whether the first session of a page carries how the game started ({@link HintDotClient.gameReady}). */
+  collectStartup: boolean
+  /**
+   * The most space, in megabytes, that the pictures and saves of feedback messages take in the file store while they
+   * wait to be sent. Past it the oldest file is dropped with a warning, and its message still goes.
+   */
+  maxFeedbackFilesMb: number
 }
 
 /** What the core needs from its surroundings. */
@@ -66,6 +73,13 @@ export interface ClientHost {
   transport: Transport
   /** Where the state and the queue are kept, shared with the game's other tabs. */
   store: KeyValueStore
+  /** Where the files of feedback messages wait for their upload across page loads. Null: in memory only. */
+  files: FileStore | null
+  /**
+   * Compresses a save with gzip, off the game's frame (`CompressionStream` in the browser). Null where there is no
+   * such thing: a save is then not captured, with a warning. May reject.
+   */
+  gzip: ((bytes: Uint8Array) => Promise<Uint8Array>) | null
   log: Log
   random: RandomSource
   /** False while the device has no network at all. */

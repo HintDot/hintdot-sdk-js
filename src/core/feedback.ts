@@ -12,12 +12,15 @@ export const FeedbackRules = {
   maxPerMinute: 5,
 } as const
 
-/** A message's category: a bug report, or any other message. */
-export type FeedbackCategory = "bug" | "other"
+/** A message's category: a bug report, an idea for the game, or any other message. */
+export type FeedbackCategory = "bug" | "idea" | "other"
+
+/** Every {@link FeedbackCategory}, the server's list. */
+export const FEEDBACK_CATEGORIES: readonly FeedbackCategory[] = ["bug", "idea", "other"]
 
 /** True for no category (`null` or `undefined`) and for each {@link FeedbackCategory}. */
 export function isCategory(category: unknown): category is FeedbackCategory | null | undefined {
-  return category === null || category === undefined || category === "bug" || category === "other"
+  return category === null || category === undefined || (FEEDBACK_CATEGORIES as readonly unknown[]).includes(category)
 }
 
 /**

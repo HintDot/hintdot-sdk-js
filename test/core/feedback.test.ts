@@ -83,6 +83,16 @@ describe("player feedback", () => {
     expect(r.log.warnings.some((w) => w.includes("'crash'"))).toBe(true)
   })
 
+  /* Scenario P4: each category of the server's list goes as given. */
+  it.each(["bug", "idea", "other"])("the category %s goes as given", async (category) => {
+    const r = await collecting()
+    r.client.sendFeedback("A message", category)
+    await r.client.tick()
+
+    expect(lastMessage(r).props).toEqual({ category })
+    expect(r.log.warnings).toEqual([])
+  })
+
   /* Scenario P4: properties that break the rules are left out, the text still goes. */
   it("bad properties are left out and the text still goes", async () => {
     const r = await collecting()

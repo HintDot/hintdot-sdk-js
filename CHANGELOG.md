@@ -1,3 +1,50 @@
+## 0.1.0-rc.4
+
+* **How long the game takes to start:** call `HintDot.gameReady()` when the player can play, usually when the menu is up.
+  The session's end carries the time from the opening of the page, and HintDot shows it with the share of players who
+  left while the game was loading. `collectStartup: false` turns it off.
+* **An idea category for feedback:** `sendFeedback(text, "idea")` beside `"bug"` and `"other"`. The examples' form has
+  Bug, Idea and Other.
+* **The app's data deleted on HintDot starts the install again:** every batch names the data epoch it was made for. A batch the server
+  refuses as made for deleted data (HTTP 409, `DATA_EPOCH_CHANGED`) drops what was queued but the players' feedback messages, which go again (one written offline after the deletion is kept), ends the open session
+  without a `session_end` and starts a new one at the next tick, event or return to the front, with `session_start`,
+  `session_num` 1 and `first_launch`, under the same install id. Stability, Retention and the first-session funnel see
+  the player again without a restart of the game.
+* **A screenshot with the player's message:** `HintDot.captureFeedbackScreenshot(canvas)` takes the game's canvas
+  when the player presses the report button and returns it for the form's preview. `sendFeedback(..., attachDetails,
+  attachScreenshot)` sends it as a JPEG after the message, 1280 pixels on the long side by default (`screenshotSize`,
+  `screenshotQuality`). With consent it waits in the browser's IndexedDB until it went, so a tab closed or offline
+  sends it at the next visit. Without consent it lives in memory only.
+* **The player marks up the screenshot:** `HintDot.HintDotScreenshotMarkup` draws pen strokes and boxes that hide a
+  name or a chat, with Undo, on a canvas the game shows in its own editor. `HintDot.setFeedbackScreenshot(markup)`
+  replaces the picture, so the original never leaves the device.
+* **The examples report a problem:** the canvas game has a "Report a problem" button that pauses the game and opens a
+  form with the screenshot and its markup editor. The Phaser example has the same button, its picture taken with
+  Phaser's `renderer.snapshot`, since its WebGL canvas reads empty outside the frame. The playground has a button for
+  each new call.
+* **The player's save with the message:** `HintDot.setFeedbackSaveProvider` registers how the SDK gets the game's save
+  (a string, an `ArrayBuffer` or a `Uint8Array`, or a promise of one), `HintDot.captureFeedbackSave()` takes it when
+  the player presses the report button and resolves with its size after gzip, and `sendFeedback(..., attachSave)`
+  sends it after the message with its name and time. It is compressed with the browser's `CompressionStream`
+  and waits in IndexedDB with consent. The examples' form offers "Attach save" with its size, off until the
+  player ticks it, and the playground has a button for it. A save that fails or takes long to upload never holds a
+  screenshot: each retries on its own.
+* **The verbose log names the server that gave no answer,** so a forgotten port shows, and says that a message without
+  consent is still waiting to be sent.
+* **A save that takes the game long:** the save provider gets an `AbortSignal`, aborted when nobody needs the save any more.
+  The examples' form lets the player tick a save that is still being made and send without waiting.
+* **`HintDot.discardFeedback()`:** call it when the player closes the form without sending. The picture and the save the
+  SDK took are dropped.
+* **Feedback files wait by size, not by number:** any number of screenshots and saves waits for a connection, up to
+  `maxFeedbackFilesMb`, 200 MB by default. Past it the oldest file goes and its message is still sent. Without consent
+  they wait in memory, at most 25 MB. How large one file may be the service decides, and the console shows its reason.
+* **A screenshot or save the service does not store** (HTTP 409: the app takes none, or the player reached the day's
+  limit set in the app's settings) is dropped with a console warning that says so.
+* **`Transport.postFile`** replaces `postJpeg`, for a screenshot and a save. A transport of your own implements it.
+* **The graphics card goes as the browser names it:** `gpu` and `gpu_vendor` in `session_start` carry WebGL's own
+  text, ANGLE's long description included. HintDot reads it down to the card, so Stability shows one row per card as
+  before.
+
 ## 0.1.0-rc.3
 
 * **`app_update` says what changed:** a new property `changed` with the value `version` (a new version number) or `rebuild` (a new build of the same version).

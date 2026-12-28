@@ -1,7 +1,8 @@
 import { HintDotClient } from "../../src/core/client"
 import type { ClientConfig, ClientHost } from "../../src/core/config"
 import { noLock, type SendLock } from "../../src/core/dispatcher"
-import type { HttpResult, KeyValueStore, Log, Transport } from "../../src/core/host"
+import type { FileStore, HttpResult, KeyValueStore, Log, StoredFile, Transport } from "../../src/core/host"
+import { browserGzip } from "../../src/browser/gzip"
 
 /** A clock the test moves by hand. Starts on a Wednesday, 2026-12-09 12:00 UTC. */
 export class FakeClock {
@@ -42,11 +43,38 @@ export class FakeStore implements KeyValueStore {
   }
 }
 
+/** A file store in memory whose writes the test can make fail, as a full IndexedDB. */
+export class FakePictures implements FileStore {
+  readonly values = new Map<string, StoredFile>()
+  failWrites = false
+
+  async put(id: string, file: StoredFile): Promise<boolean> {
+    if (this.failWrites) return false
+    this.values.set(id, { ...file })
+    return true
+  }
+  async get(id: string): Promise<StoredFile | null> {
+    return this.values.get(id) ?? null
+  }
+  async remove(id: string): Promise<void> {
+    this.values.delete(id)
+  }
+  async ids(): Promise<string[]> {
+    return [...this.values.keys()]
+  }
+}
+
 /** A transport that answers from a script and keeps every request. */
 export class FakeTransport implements Transport {
   readonly requests: { url: string; body: Record<string, unknown> }[] = []
   answers: HttpResult[] = []
   fallback: HttpResult = { status: 202 }
+  /** Every screenshot posted, in order. */
+  readonly jpegs: { url: string; apiKey: string; jpeg: Uint8Array }[] = []
+  jpegAnswers: HttpResult[] = []
+  jpegFallback: HttpResult = { status: 201 }
+  /* When set, answers a file by its URL before jpegAnswers; undefined falls through to them. */
+  fileAnswer?: (url: string) => HttpResult | Promise<HttpResult> | undefined
   /* Absent unless a test gives it one: see withBeacon. */
   beacon?: (url: string, body: string) => boolean
   /* Absent unless a test gives it one: the room left of the browser's 64 KB. */
@@ -59,6 +87,18 @@ export class FakeTransport implements Transport {
     this.requests.push({ url, body: JSON.parse(body) as Record<string, unknown> })
     if (this.hold) await new Promise<void>((resolve) => this.waiting.push(resolve))
     return this.answers.shift() ?? this.fallback
+  }
+
+  /** Every file posted, its type and headers too. */
+  readonly files: { url: string; contentType: string; headers: Record<string, string> | null; body: Uint8Array }[] = []
+
+  async postFile(url: string, apiKey: string, contentType: string, headers: Record<string, string> | null,
+    body: Uint8Array): Promise<HttpResult> {
+    this.files.push({ url, contentType, headers, body })
+    if (contentType === "image/jpeg") this.jpegs.push({ url, apiKey, jpeg: body })
+    const scripted = this.fileAnswer?.(url)
+    if (scripted !== undefined) return scripted
+    return this.jpegAnswers.shift() ?? this.jpegFallback
   }
 
   release(): void {
@@ -114,6 +154,7 @@ export function seeded(seed = 1): () => number {
 export interface Rig {
   clock: FakeClock
   store: FakeStore
+  pictures: FakePictures
   transport: FakeTransport
   log: TestLog
   client: HintDotClient
@@ -138,6 +179,8 @@ export const BASE_CONFIG: ClientConfig = {
   reportLevel: "warnings",
   verboseLog: false,
   collectFps: true,
+  collectStartup: true,
+  maxFeedbackFilesMb: 200,
 }
 
 let tabs = 0
@@ -146,6 +189,7 @@ let tabs = 0
 export function rig(overrides: Partial<ClientConfig> = {}, options: { start?: boolean; lock?: SendLock } = {}): Rig {
   const clock = new FakeClock()
   const store = new FakeStore()
+  const pictures = new FakePictures()
   const transport = new FakeTransport()
   const log = new TestLog()
   const online = { value: true }
@@ -154,6 +198,8 @@ export function rig(overrides: Partial<ClientConfig> = {}, options: { start?: bo
     clock,
     transport,
     store,
+    files: pictures,
+    gzip: browserGzip(),
     log,
     random: seeded(++tabs),
     isOnline: () => online.value,
@@ -166,7 +212,7 @@ export function rig(overrides: Partial<ClientConfig> = {}, options: { start?: bo
   const client = new HintDotClient(config, host)
   if (options.start !== false) client.start()
   return {
-    clock, store, transport, log, client, host, config, online,
+    clock, store, pictures, transport, log, client, host, config, online,
     reopen(more = {}, tabId = `tab-${++tabs}`) {
       const next = new HintDotClient({ ...config, ...more }, makeHost(tabId))
       next.start()

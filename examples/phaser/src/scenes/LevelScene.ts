@@ -37,7 +37,8 @@ export class LevelScene extends Scene {
     return this.levels[this.index]!
   }
 
-  private get number(): number {
+  /** The level being played, from 1: sent with a feedback message. */
+  get number(): number {
     return this.index + 1
   }
 

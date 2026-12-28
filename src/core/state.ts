@@ -1,3 +1,4 @@
+import { gameStartFrom } from "./gameStart"
 import type { KeyValueStore, Log } from "./host"
 import type { SessionSnapshot } from "./session"
 
@@ -203,6 +204,8 @@ function sessionFrom(text: string | null): SessionSnapshot | null {
     }
     if (Array.isArray(json.frameSeconds)) session.frameSeconds = json.frameSeconds.map(count)
     if (typeof json.quality === "string") session.quality = json.quality
+    const start = gameStartFrom(json.start)
+    if (start) session.start = start
     const owner = json.owner as Record<string, unknown> | null | undefined
     if (owner && typeof owner === "object") session.owner = { installId: typeof owner.installId === "string" ? owner.installId : null, sessionNum: count(owner.sessionNum) }
     return session
