@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.0-rc.4
 
 * **How long the game takes to start:** call `HintDot.gameReady()` when the player can play, usually when the menu is up.
   The session's end carries the time from the opening of the page, and HintDot shows it with the share of players who
