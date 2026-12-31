@@ -42,6 +42,10 @@ export interface HintDotEvent {
    * Absent or null for every other event, not sent.
    */
   text?: string | null
+  /** For an `error_repeat` only: the `eventId` of the error that came again. Absent for every other event, not sent. */
+  errorEventId?: string
+  /** With `errorEventId`: how many times that error came after the first, in the whole session so far. */
+  repeats?: number
 }
 
 /** The event as one line of JSON, without a line break. */
@@ -68,5 +72,9 @@ export function eventJson(e: HintDotEvent): string {
   if (e.frames.length > 0) json.frames = e.frames
   if (e.log) json.log = e.log
   if (e.text != null) json.text = e.text
+  if (e.errorEventId !== undefined) {
+    json.error_event_id = e.errorEventId
+    json.repeats = e.repeats
+  }
   return JSON.stringify(json)
 }

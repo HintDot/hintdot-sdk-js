@@ -14,6 +14,11 @@ async function errorEvents(r: ReturnType<typeof rig>) {
   return r.transport.events().filter((e) => e.name === "error" || e.name === "warning" || e.name === "log")
 }
 
+/* The counts sent so far: the error's event id and the total. */
+function repeats(r: ReturnType<typeof rig>) {
+  return r.transport.events().filter((e) => e.name === "error_repeat").map((e) => [e.error_event_id, e.repeats])
+}
+
 describe("errors", () => {
   /* Scenario E1. */
   it("a stack becomes frames, the game's own code in-app", async () => {
@@ -64,18 +69,101 @@ describe("errors", () => {
     expect(ErrorKey.scriptMessage([], "Cannot read 'hp'")).toBe("Cannot read 'hp'")
 
     const filter = new ErrorFilter()
-    expect(filter.admit("TypeError", "reading 'hp'", anonymous("main.ts"))).toBe(true)
-    expect(filter.admit("TypeError", "reading 'mp'", anonymous("main.ts")), "another property").toBe(true)
-    expect(filter.admit("TypeError", "reading 'hp'", anonymous("menu.ts")), "another file").toBe(true)
-    expect(filter.admit("TypeError", "reading 'hp'", anonymous("main.ts")), "the same").toBe(false)
+    expect(filter.admit("TypeError", "reading 'hp'", anonymous("main.ts"), 0)).not.toBeNull()
+    expect(filter.admit("TypeError", "reading 'mp'", anonymous("main.ts"), 0), "another property").not.toBeNull()
+    expect(filter.admit("TypeError", "reading 'hp'", anonymous("menu.ts"), 0), "another file").not.toBeNull()
+    expect(filter.admit("TypeError", "reading 'hp'", anonymous("main.ts"), 0), "the same").toBeNull()
   })
 
   /* Scenario E4. */
   it("at most 50 distinct errors per session", () => {
     const filter = new ErrorFilter()
     let admitted = 0
-    for (let i = 0; i < 60; i++) if (filter.admit("E", `m${"abcdefghij"[i % 10]}${"klmnopqrst"[Math.floor(i / 10)]}`, [])) admitted++
+    for (let i = 0; i < 60; i++) if (filter.admit("E", `m${"abcdefghij"[i % 10]}${"klmnopqrst"[Math.floor(i / 10)]}`, [], 0)) admitted++
     expect(admitted).toBe(ErrorFilter.maxPerSession)
+  })
+
+  /* Scenario E14. */
+  it("an error that comes again is counted once a minute, as the session's total", async () => {
+    const r = rig()
+    const boom = () => r.client.reportError("TypeError", "boom", chromeStack("TypeError", "boom", `loop (${PAGE}/game.js:1:1)`))
+    r.client.reportError("RangeError", "once", "")
+    for (let frame = 0; frame < 200; frame++) boom()
+    const last = r.clock.now()
+    await sendNow(r.client)
+    expect(repeats(r), "not before the minute").toEqual([])
+
+    r.clock.advance(60_000)
+    await sendNow(r.client)
+    const error = r.transport.events().find((e) => (e.props as { type?: string }).type === "TypeError")!
+    expect(repeats(r)).toEqual([[error.event_id, 199]])
+    expect(Date.parse(r.transport.events().find((e) => e.name === "error_repeat")!.client_timestamp as string)).toBe(last)
+
+    r.clock.advance(60_000)
+    await sendNow(r.client)
+    expect(repeats(r), "nothing came again").toHaveLength(1)
+
+    boom()
+    r.clock.advance(60_000)
+    await sendNow(r.client)
+    expect(repeats(r).at(-1)).toEqual([error.event_id, 200])
+  })
+
+  /* Scenario E15. */
+  it("a known error is counted past the cap", () => {
+    const filter = new ErrorFilter()
+    const letters = "abcdefghij"
+    const message = (i: number) => `m${letters[i % 10]}${letters[Math.floor(i / 10)]}`
+    for (let i = 0; i < 60; i++) filter.admit("E", message(i), [], i)
+    expect(filter.admit("E", message(0), [], 70)).toBeNull()
+    expect(filter.admit("E", message(59), [], 71)).toBeNull()
+    expect(filter.takeRepeats()).toEqual([{ eventId: "", repeats: 1, lastAt: 70 }])
+  })
+
+  /* Scenarios E16 and E17. */
+  it("the count goes when the player leaves and before the session's end, without a number of its own", async () => {
+    const r = rig()
+    r.client.reportError("Error", "boom", "")
+    r.client.reportError("Error", "boom", "")
+    await r.client.onFocus(false)
+    expect(repeats(r).map(([, count]) => count)).toEqual([1])
+
+    r.client.reportError("Error", "boom", "")
+    r.clock.advance(31 * 60_000)
+    await r.client.onFocus(true)
+    await sendNow(r.client)
+    const names = r.transport.events().map((e) => e.name)
+    expect(repeats(r).map(([, count]) => count)).toEqual([1, 2])
+    expect(names[names.indexOf("session_end") - 1]).toBe("error_repeat")
+    const first = r.transport.events().slice(0, names.indexOf("session_end") + 1).filter((e) => e.name !== "error_repeat")
+    expect(first.map((e) => e.seq)).toEqual(first.map((_, i) => i))
+  })
+
+  /* Scenario E17. */
+  it("the count puts no heartbeat off", async () => {
+    const r = rig()
+    r.client.reportError("Error", "boom", "")
+    for (let second = 0; second < 95; second++) {
+      r.clock.advance(1000)
+      r.client.reportError("Error", "boom", "")
+      await r.client.tick()
+    }
+    await sendNow(r.client)
+    expect(repeats(r)).toHaveLength(1)
+    expect(r.transport.events().filter((e) => e.name === "heartbeat")).toHaveLength(3)
+  })
+
+  /* Scenario E18. */
+  it("a no drops the count with everything else", async () => {
+    const r = rig({ mode: "full" })
+    r.client.setConsent(true)
+    r.client.reportError("Error", "boom", "")
+    r.client.reportError("Error", "boom", "")
+    r.client.setConsent(false)
+    r.clock.advance(60_000)
+    await r.client.tick()
+    await r.client.onFocus(false)
+    expect(repeats(r)).toEqual([])
   })
 
   /* Scenario E5. */

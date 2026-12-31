@@ -60,42 +60,72 @@ function masked(text: string): string {
     .replace(/[0-9]+(\.[0-9]+)?/g, "#"), ErrorKey.maxMessage)
 }
 
+/** An error the session sent, and how often it came again. */
+export interface ReportedError {
+  /** The `event_id` it was sent under. Empty until it was. */
+  eventId: string
+  /** How many times it came after the first, in the session so far. */
+  repeats: number
+  /** When it last came, device time. */
+  lastAt: number
+}
+
 /**
  * Lets an error through once per session, and at most {@link ErrorFilter.maxPerSession} distinct errors per
  * session: a game loop that throws would otherwise report every frame. Errors are told apart by type and
- * {@link ErrorKey}, the key the server groups by.
+ * {@link ErrorKey}, the key the server groups by. What it holds back it counts, so the server learns how often
+ * each error came ({@link ErrorFilter.takeRepeats}).
  */
 export class ErrorFilter {
   /** Distinct errors reported per session. */
   static readonly maxPerSession = 50
 
-  private readonly seen = new Set<string>()
+  private readonly seen = new Map<string, ReportedError>()
+  /* The errors that came again since takeRepeats was last called. */
+  private readonly repeated = new Set<ReportedError>()
 
-  /** True the first time this type and first in-app frame (or, without one, type and {@link ErrorKey.scriptMessage}) occur. */
-  admit(type: string, message: string, frames: readonly StackFrame[]): boolean {
-    if (this.seen.size >= ErrorFilter.maxPerSession) return false
+  /**
+   * The error to send, the first time this type and first in-app frame (or, without one, type and
+   * {@link ErrorKey.scriptMessage}) occur, while under the cap: the caller sets its `eventId`. Null for one that is not
+   * sent: a repeat, counted also past the cap, or a new error over it.
+   */
+  admit(type: string, message: string, frames: readonly StackFrame[], now: number): ReportedError | null {
     const frame = ErrorKey.frame(frames)
     const key = frame ? `${type}\nframe\n${frame}` : `${type}\nmessage\n${ErrorKey.scriptMessage(frames, message)}`
-    return this.add(key)
+    return this.add(key, now)
   }
 
   /**
-   * True the first time this type and masked message occur in the session, while under the cap. A console
-   * line is keyed by its message, not its frame: one function often logs several different lines.
+   * As {@link admit} for a console line. It is keyed by its message, not its frame: one function often logs several different lines.
    */
-  admitLogged(type: string, message: string): boolean {
-    if (this.seen.size >= ErrorFilter.maxPerSession) return false
-    return this.add(`${type}\nmessage\n${ErrorKey.message(message)}`)
+  admitLogged(type: string, message: string, now: number): ReportedError | null {
+    return this.add(`${type}\nmessage\n${ErrorKey.message(message)}`, now)
+  }
+
+  /** The errors that came again since the last call, each with its count of the whole session. */
+  takeRepeats(): ReportedError[] {
+    const taken = [...this.repeated]
+    this.repeated.clear()
+    return taken
   }
 
   /** Starts counting afresh: a new session began. */
   reset(): void {
     this.seen.clear()
+    this.repeated.clear()
   }
 
-  private add(key: string): boolean {
-    if (this.seen.has(key)) return false
-    this.seen.add(key)
-    return true
+  private add(key: string, now: number): ReportedError | null {
+    const known = this.seen.get(key)
+    if (known) {
+      known.repeats++
+      known.lastAt = now
+      this.repeated.add(known)
+      return null
+    }
+    if (this.seen.size >= ErrorFilter.maxPerSession) return null
+    const error = { eventId: "", repeats: 0, lastAt: now }
+    this.seen.set(key, error)
+    return error
   }
 }

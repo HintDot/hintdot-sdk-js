@@ -1,3 +1,9 @@
+## Unreleased
+
+* **How often an error came:** an error thrown again and again is still sent once per session, and HintDot now shows
+  how many times it came in each session. The count goes about once a minute, when the player leaves the tab and at the session's
+  end.
+
 ## 0.1.0-rc.4
 
 * **How long the game takes to start:** call `HintDot.gameReady()` when the player can play, usually when the menu is up.
