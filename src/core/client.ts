@@ -51,6 +51,10 @@ export const LEVEL_START = "level_start"
 export const LEVEL_COMPLETE = "level_complete"
 export const LEVEL_FAIL = "level_fail"
 export const HEARTBEAT = "heartbeat"
+/* How often an error came again in its session (queueRepeats): kept by the server apart from the game's events. */
+const ERROR_REPEAT = "error_repeat"
+/* How often it is sent while errors go on. A tab closed without a word loses at most this much of the count. */
+const REPEAT_INTERVAL_MS = 60_000
 /** The property the SDK adds to each level event: the start's number among the install's starts of the level. */
 export const ATTEMPT_PROP = "attempt"
 /** The property the SDK adds to each level event: the install's completes of the level before it. */
@@ -103,6 +107,7 @@ export class HintDotClient {
   private closed = false
   private lastSave = 0
   private lastEmit = 0
+  private lastRepeats = 0
   private loading = false
   private quality: string | null = null
   /*
@@ -604,6 +609,7 @@ export class HintDotClient {
     /* Played with no session open: the app's data was deleted on the server and its session went with it. */
     if (this.tracker.active && !this.tracker.current) this.startSession(now)
     if (this.tracker.current && now - this.lastSave >= SAVE_INTERVAL_MS) this.saveSession(now)
+    if (this.tracker.current && now - this.lastRepeats >= REPEAT_INTERVAL_MS) this.queueRepeats(this.tracker.current.id, now)
     /* Offline, a heartbeat would only arrive late, when it says nothing about now. */
     if (this.tracker.active && this.tracker.current && now - this.lastEmit >= HEARTBEAT_INTERVAL_MS
       && this.host.isOnline()) {
@@ -754,7 +760,10 @@ export class HintDotClient {
       this.startSession(now)
     } else if (leaving && this.tracker.current) {
       /* Once per step away: losing focus and then hiding the tab is one absence. */
-      if (wasActive) this.heartbeat(false, now)
+      if (wasActive) {
+        this.queueRepeats(this.tracker.current.id, now)
+        this.heartbeat(false, now)
+      }
       this.saveSession(now)
     } else if (this.tracker.active && !wasActive) {
       /* Back: say so now rather than at the next interval. */
@@ -916,8 +925,11 @@ export class HintDotClient {
       frames = parsed.frames
     }
     if (onlyExtensions(frames)) return
-    if (!(logged ? filter.admitLogged(cleanType, cleanMessage) : filter.admit(cleanType, cleanMessage, frames))) return
-    this.trackLocked(name, { message: cleanMessage, type: cleanType }, now, text, frames)
+    const error = logged
+      ? filter.admitLogged(cleanType, cleanMessage, now)
+      : filter.admit(cleanType, cleanMessage, frames, now)
+    if (!error) return
+    error.eventId = this.trackLocked(name, { message: cleanMessage, type: cleanType }, now, text, frames)
   }
 
   /*
@@ -932,11 +944,32 @@ export class HintDotClient {
     this.dispatcher.flush()
   }
 
+  /*
+   * Queues how often each error of the session came again, for those that did since the last time: the total, so a lost
+   * event is made good by the next one. It takes no number in the session and does not put the heartbeat off, since the
+   * server stores it apart from the session's events and would take the session for silent.
+   */
+  private queueRepeats(sessionId: string, now: number): void {
+    this.lastRepeats = now
+    const { installId } = this.owner()
+    for (const filter of [this.errors, this.warnings, this.logs]) {
+      for (const error of filter.takeRepeats()) {
+        this.queue.append(eventJson({
+          eventId: uuidV7(now, this.host.random), name: ERROR_REPEAT, clientTime: error.lastAt, installId,
+          anonId: installId ? null : this.anonIdFor(error.lastAt), sessionId, seq: 0, appVersion: null, platform: null,
+          engine: "", engineVersion: "", sessionNum: 0, props: {}, stack: "", frames: [],
+          errorEventId: error.eventId, repeats: error.repeats,
+        }))
+      }
+    }
+  }
+
+  /* Queues an event of the open session, a new one when none is; returns its id. */
   private trackLocked(name: string, props: Props, now: number, stack = "", frames: StackFrame[] = [],
-    dataEpoch: number | null = null): void {
+    dataEpoch: number | null = null): string {
     this.ensureSession(now)
     const current = this.tracker.current!
-    this.emit(name, props, now, current.id, this.tracker.nextSeq(), stack, frames, dataEpoch)
+    return this.emit(name, props, now, current.id, this.tracker.nextSeq(), stack, frames, dataEpoch)
   }
 
   private ensureSession(now: number): void {
@@ -951,6 +984,7 @@ export class HintDotClient {
     this.errors.reset()
     this.warnings.reset()
     this.logs.reset()
+    this.lastRepeats = now
     this.frameStats.reset()
     const device = this.readDevice()
     if (this.state.installId) this.state.sessionCount++
@@ -1001,6 +1035,7 @@ export class HintDotClient {
   private endSession(reason: string, at: number): void {
     const ended = this.tracker.end()
     if (!ended) return
+    this.queueRepeats(ended.id, this.host.clock.now())
     this.withMeasures(ended)
     this.gameStart = null
     const props = { ...sessionEndProps(ended, at, reason), ...this.lateDevice() }

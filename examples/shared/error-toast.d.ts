@@ -2,7 +2,7 @@ export {}
 
 declare global {
   interface HintDotExamples {
-    /** Shows a popup on each click of `button`: the error is queued, then sent, or why it is not. */
+    /** Shows a popup on each click of `button`: the error is queued, then sent, only counted, or why it is not. */
     showErrorToasts(button: HTMLElement, hintdot: { readonly consent: string; status(): { queued: number } | null }): void
   }
   interface Window {
